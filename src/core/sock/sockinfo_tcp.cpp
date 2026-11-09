@@ -3678,19 +3678,18 @@ int sockinfo_tcp::accept_wait_threads_mode(loops_timer &accept_timeout)
     const blocking_wait::result r = blocking_wait::wait_until(
         lock_adapter, waiter,
         [this, &waiter]() {
-            if (g_b_exit || m_sock_state != TCP_SOCK_ACCEPT_READY) {
+            if (m_sock_state != TCP_SOCK_ACCEPT_READY || m_ready_conn_cnt > 0) {
                 return true;
             }
-            if (m_ready_conn_cnt > 0) {
-                return true;
-            }
-            if (waiter.was_woken_by_watched_fd()) {
+            // Give the kernel listener priority during normal operation.
+            // On shutdown, check the child queues before ending the wait.
+            if (waiter.was_woken_by_watched_fd() && !g_b_exit) {
                 return true;
             }
             const int saved_errno = errno;
             harvest_sockinfo_tcp_listen_objects();
             errno = saved_errno;
-            return m_ready_conn_cnt > 0;
+            return m_ready_conn_cnt > 0 || g_b_exit;
         },
         timeout_ms);
 
@@ -3785,7 +3784,14 @@ int sockinfo_tcp::accept_helper(struct sockaddr *__addr, socklen_t *__addrlen,
             return -1;
         }
     }
-    if (g_b_exit) {
+    // In threads mode, readiness may still reside on an RSS child when exit skips the loop.
+    if (g_b_exit && m_ready_conn_cnt == 0 && should_use_threads_mode() &&
+        m_sock_state == TCP_SOCK_ACCEPT_READY) {
+        const int saved_errno = errno;
+        harvest_sockinfo_tcp_listen_objects();
+        errno = saved_errno;
+    }
+    if (g_b_exit && m_ready_conn_cnt == 0) {
         si_tcp_logdbg("interrupted accept");
         unlock_tcp_con();
         errno = EINTR;
