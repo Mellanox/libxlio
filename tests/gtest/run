@@ -25,12 +25,12 @@ import xml.etree.ElementTree as ET
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = SOURCE_ROOT / 'tests/gtest/config'
 # The reconnect regression requires worker mode.
-BASIC_FILTER = '-xlio*:ultra*:tcp_event.rdhup_worker_rejected_reconnect'
+BASIC_FILTER = '-xlio*:ultra*:tcp_event.rdhup_worker_rejected_reconnect:*worker_thread_only*'
 # This test previously skipped itself when the legacy delegate env var was set.
 DELEGATE_FILTER = (BASIC_FILTER + ':'
                    '*tcp_with_fifo.accepted_socket_inherits_the_setsockopt_param*')
 WORKER_FILTER = ('tcp_listen*:sock_socket.ti_2:tcp_bind*:tcp_event.*:'
-                 'tcp_stream_integrity*:-tcp_bind.mapped_ipv4_bind')
+                 'tcp_stream_integrity*:*worker_thread_only*-tcp_bind.mapped_ipv4_bind:*r2c_only*')
 PASSTHROUGH_FILTER = 'tcp_listen_connect_nb.server_client_nb'
 
 
