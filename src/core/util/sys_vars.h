@@ -145,8 +145,6 @@ public:
     // Once we are done with the registry, we can destroy it to free the memory
     void destroy_registry() const { m_runtime_registry = std::experimental::nullopt; }
 
-    // Update parameters for multi-process applications
-    void update_multi_process_params();
     void fixup_params();
     char *app_name;
     char app_id[MAX_APP_ID_LENGHT];

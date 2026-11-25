@@ -97,6 +97,7 @@ unit_tests_SOURCES = \
 	config/json_descriptor_provider.cpp \
 	config/parameter_descriptor.cpp \
 	config/schema_analyzer.cpp \
+	config/sys_vars.cpp \
 	job_queue/job_queue_test.cpp \
 	proto/mapping_test.cpp \
 	proto/rule_table_test.cpp \
@@ -130,7 +131,12 @@ unit_tests_SOURCES = \
 	$(top_builddir)/src/core/config/config_strings.cpp \
 	$(top_builddir)/src/core/config/json_object_handle.cpp \
 	$(top_builddir)/src/core/config/json_utils.cpp \
-	$(top_builddir)/src/core/config/string_utils.cpp
+	$(top_builddir)/src/core/config/string_utils.cpp \
+	$(top_builddir)/src/core/config/runtime_registry.cpp \
+	$(top_builddir)/src/core/util/sys_vars.cpp \
+	$(top_builddir)/src/core/util/sys_vars_configurator.cpp \
+	$(top_builddir)/src/core/util/file_utils.cpp \
+	$(top_builddir)/src/vlogger/vlogger.cpp
 
 
 unit_tests_DEPENDENCIES = \

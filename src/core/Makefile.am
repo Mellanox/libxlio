@@ -168,6 +168,7 @@ libxlio_la_SOURCES := \
 	util/blocking_wait_sock.cpp \
 	util/match.cpp \
 	util/utils.cpp \
+	util/file_utils.cpp \
 	util/instrumentation.cpp \
 	util/sys_vars.cpp \
 	util/sys_vars_configurator.cpp \

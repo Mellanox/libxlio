@@ -1049,6 +1049,81 @@ static void process_acceleration_rules()
     }
 }
 
+// Configure RDMA environment settings before device initialization or fork handling.
+void set_env_params()
+{
+    // Need to call setenv() only after getenv() is done, because /bin/sh has
+    // a custom setenv() which overrides original environment.
+
+    /*
+     * MLX5_DEVICE_FATAL_CLEANUP/RDMAV_ALLOW_DISASSOC_DESTROY
+     * tells ibv_destroy functions we want to get success errno value
+     * in case of calling them when the device was removed.
+     * It helps to destroy resources in DEVICE_FATAL state
+     */
+    setenv("MLX5_DEVICE_FATAL_CLEANUP", "1", 1);
+    setenv("RDMAV_ALLOW_DISASSOC_DESTROY", "1", 1);
+
+    const char *ibv_alloc_type = "PREFER_CONTIG";
+
+    switch (safe_mce_sys().mem_alloc_type) {
+    case option_alloc_type::ANON:
+        ibv_alloc_type = "ANON";
+        break;
+    case option_alloc_type::HUGE:
+        setenv("RDMAV_HUGEPAGES_SAFE", "1", 0);
+        // Don't request hugepages from rdma-core in case of giant default hugepage
+        // size, otherwise, we will waste a lot of memory. Consider 32MB hugepages
+        // as acceptable.
+        if (g_hugepage_mgr.get_default_hugepage() <= 32U * 1024U * 1024U) {
+            ibv_alloc_type = "ALL";
+        }
+        break;
+    default:
+        // Use default allocation type.
+        break;
+    }
+
+    // Don't override user defined values.
+    if (!getenv("MLX_QP_ALLOC_TYPE")) {
+        setenv("MLX_QP_ALLOC_TYPE", ibv_alloc_type, 0);
+    }
+    if (!getenv("MLX_CQ_ALLOC_TYPE")) {
+        setenv("MLX_CQ_ALLOC_TYPE", ibv_alloc_type, 0);
+    }
+}
+
+// Apply application-role adjustments before creating the global subsystems.
+// The caller supplies unfrozen configuration through its mutable accessor.
+static void update_multi_process_params(mce_sys_var &config)
+{
+#if defined(DEFINED_NGINX)
+    bool is_nginx = config.app.type == APP_NGINX;
+    bool is_nginx_master = is_nginx && (!g_p_app || g_p_app->get_worker_id() == -1);
+    if (is_nginx) {
+        // Memory limit is per application, so distribute it across processes.
+        config.memory_limit /= std::max<size_t>(config.app.workers_num, 1U);
+        if (is_nginx_master) {
+            // We don't want to waste memory on the master process which doesn't
+            // handle traffic. Set parameters to preallocate minimum resources.
+            config.mem_alloc_type = option_alloc_type::ANON;
+            config.memory_limit = 12LU * 1024 * 1024;
+            config.heap_metadata_block = 2LU * 1024 * 1024;
+            config.tx_bufs_batch_tcp = 1;
+            config.tx_segs_batch_tcp = 1;
+            config.tx_segs_pool_batch_tcp = 256;
+            config.rx_num_wr = 1;
+            config.strq_strides_compensation_level = 32;
+            config.strq_stride_num_per_rwqe = STRQ_MIN_STRIDES_NUM;
+            config.tx_buf_size = 0;
+            config.rx_buf_size = 0;
+        }
+    }
+#else
+    NOT_IN_USE(config);
+#endif /* DEFINED_NGINX */
+}
+
 static void do_global_ctors_helper()
 {
     static lock_spin_recursive g_globals_lock;
@@ -1069,7 +1144,7 @@ static void do_global_ctors_helper()
 
     // Adjust configuration before subsystems initialization. We do this here
     // not to affect XLIO header output.
-    mce_sys_var::safe_instance_non_const().update_multi_process_params();
+    update_multi_process_params(mce_sys_var::safe_instance_non_const());
 
     if (g_is_forked_child == true) {
         g_is_forked_child = false;
