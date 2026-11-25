@@ -458,6 +458,51 @@ void buffer_pool::put_buffers_thread_safe(descq_t *buffers, size_t count)
     put_buffers(buffers, count);
 }
 
+// 'buffers' must contain only clean, unreferenced buffers, such as those in a ring's
+// free TX/ZC cache. References and callbacks have already been handled, flags are
+// cleared, and each entry has p_next_desc == nullptr. No buffer cleanup is performed.
+// The caller must exclusively own 'buffers' throughout this operation.
+void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count)
+{
+    const size_t amount = std::min(count, buffers->size());
+    mem_buf_desc_t *head = nullptr;
+    mem_buf_desc_t *tail = nullptr;
+
+    // The caller protects the cache. Pop also detaches and resets buffer_node.
+    for (size_t i = 0; i < amount; ++i) {
+        mem_buf_desc_t *buff = buffers->get_and_pop_back();
+        assert(buff->p_next_desc == nullptr);
+        assert(buff->lwip_pbuf.ref == 0);
+        assert(buff->lwip_pbuf.flags == 0);
+        assert(buff->lwip_pbuf.desc.attr == PBUF_DESC_NONE);
+        assert(buff->m_flags == 0);
+        assert(buff->lwip_pbuf.type != PBUF_ZEROCOPY || this == g_buffer_pool_zc ||
+               g_buffer_pool_zc == nullptr);
+
+        buff->p_next_desc = head;
+        head = buff;
+        if (!tail) {
+            tail = buff;
+        }
+    }
+
+    if (!head) {
+        return;
+    }
+
+    std::lock_guard<decltype(m_lock)> lock(m_lock);
+    __log_info_funcall("returning %zu cached buffers, present %zu, created %zu", amount,
+                       m_n_buffers, m_n_buffers_created);
+    tail->p_next_desc = m_p_head;
+    m_p_head = head;
+    m_n_buffers += amount;
+    m_p_bpool_stat->n_buffer_pool_size += amount;
+
+    if (unlikely(m_n_buffers > m_n_buffers_created)) {
+        buffersPanic();
+    }
+}
+
 void buffer_pool::put_buffers_after_deref_thread_safe(descq_t *pDeque)
 {
     std::lock_guard<decltype(m_lock)> lock(m_lock);
