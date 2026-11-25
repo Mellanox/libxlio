@@ -5,16 +5,19 @@
  */
 
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
 #include <fstream>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 #include "common/subprocess_test.h"
 
 /**
  * Base class for output/config tests.
- * Extends subprocess_test with config-file helpers.
+ * Extends subprocess_test with JSON and environment configuration helpers.
  */
 class output : public subprocess_test {
 public:
@@ -29,23 +32,55 @@ protected:
     static constexpr const char *SOCKET_CMD =
         "python3 -c 'import socket; s=socket.socket(); s.close()'";
 
-    void check_file(const std::string &filename, const std::vector<const char *> &expected_strings,
-                    const std::vector<const char *> &unexpected_strings = {})
+    void check_file(const std::string &filename, const std::vector<std::string> &expected_strings,
+                    const std::vector<std::string> &unexpected_strings = {})
     {
         std::string full_filename = m_prefix + "/" + filename;
 
         // LD_PRELOAD is already set for the gtest, it is inherited by the new process, no need
         // to do anything
         std::string cmd = "XLIO_USE_NEW_CONFIG=1 XLIO_CONFIG_FILE=" + full_filename + " ls";
-        exec_cmd_to_file(cmd, m_output_file);
+        check_output(cmd, expected_strings, unexpected_strings);
+    }
 
+    // A null value unsets the variable in the child shell.
+    void check_env(const std::vector<std::pair<const char *, const char *>> &env_vars,
+                   const std::vector<std::string> &expected_strings,
+                   const std::vector<std::string> &unexpected_strings = {})
+    {
+        std::string cmd;
+        for (const auto &variable : env_vars) {
+            if (!variable.second) {
+                cmd += "unset " + std::string(variable.first) + "; ";
+            }
+        }
+        cmd += "XLIO_USE_NEW_CONFIG=0 XLIO_TRACELEVEL=4 ";
+        for (const auto &variable : env_vars) {
+            if (variable.second) {
+                cmd += std::string(variable.first) + "='";
+                for (char ch : std::string(variable.second)) {
+                    cmd += ch == '\'' ? "'\\''" : std::string(1, ch);
+                }
+                cmd += "' ";
+            }
+        }
+        check_output(cmd + "ls", expected_strings, unexpected_strings);
+    }
+
+    std::string m_prefix;
+
+private:
+    void check_output(const std::string &cmd, const std::vector<std::string> &expected_strings,
+                      const std::vector<std::string> &unexpected_strings)
+    {
+        exec_cmd_to_file(cmd, m_output_file);
         std::string text = read_file(m_output_file);
 
         for (const auto &expected : expected_strings) {
             // ASSERT and not EXPECT because if there are multiple failures the test output
             // becomes flooded, so we want to stop after the first failure
             ASSERT_TRUE(text.find(expected) != std::string::npos)
-                << "Did not find '" << expected << "' in xlio output when using file '" << filename
+                << "Did not find '" << expected << "' in xlio output when running '" << cmd
                 << "':" << std::endl
                 << "START OF TEXT:" << std::endl
                 << text << std::endl
@@ -53,15 +88,13 @@ protected:
         };
         for (const auto &unexpected : unexpected_strings) {
             ASSERT_TRUE(text.find(unexpected) == std::string::npos)
-                << "Found unexpected '" << unexpected << "' in xlio output when using file '"
-                << filename << "':" << std::endl
+                << "Found unexpected '" << unexpected << "' in xlio output when running '" << cmd
+                << "':" << std::endl
                 << "START OF TEXT:" << std::endl
                 << text << std::endl
                 << "END OF TEXT";
         }
     }
-
-    std::string m_prefix;
 };
 
 /**
@@ -137,6 +170,85 @@ TEST_F(output, config_show_sample_values)
             "TX ring allocation logic       per_socket                 "
             "[performance.rings.tx.allocation_logic]",
         });
+}
+
+/**
+ * @test output.config_show_default_values
+ * @brief Tests defaults for settings omitted from JSON, sharing a single process.
+ */
+TEST_F(output, config_show_default_values)
+{
+    check_file("config-defaults.json",
+               {
+                   // clang-format off
+                   "Ring TX buffer refill batch    256                        [performance.rings.tx.ring_tx_bufs_compensate]",
+                   "Ring TX buffer reuse factor    100                        [performance.rings.tx.ring_tx_bufs_reuse_factor]"
+                   // clang-format on
+               });
+}
+
+TEST_F(output, ring_tx_buffers_json_values)
+{
+    check_file("config-ring-tx-buffers.json",
+               {
+                   // clang-format off
+                   "Ring TX buffer refill batch    512                        [performance.rings.tx.ring_tx_bufs_compensate, Reason: User-configured]",
+                   "Ring TX buffer reuse factor    7                          [performance.rings.tx.ring_tx_bufs_reuse_factor, Reason: User-configured]"
+                   // clang-format on
+               });
+}
+
+TEST_F(output, ring_tx_buffers_environment_validation)
+{
+    struct test_case {
+        const char *compensate;
+        const char *reuse_factor;
+        unsigned expected_compensate;
+        unsigned expected_reuse_factor;
+        bool invalid;
+    };
+
+    static const test_case cases[] = {
+        {nullptr, nullptr, 256U, 100U, false},
+        {"512", "7", 512U, 7U, false},
+        {"1", "1", 1U, 1U, false},
+        {"2147483647", "4294967295", 2147483647U, 4294967295U, false},
+        {"0", "0", 256U, 100U, true},
+        {"-1", "-1", 256U, 100U, true},
+        {"invalid", "invalid", 256U, 100U, true},
+        {"2147483648", "4294967296", 256U, 100U, true},
+        {"256tail", "100tail", 256U, 100U, true},
+    };
+
+    for (const auto &item : cases) {
+        std::vector<std::string> expected_strings;
+        if (item.invalid) {
+            expected_strings.emplace_back("Using default [256]");
+            expected_strings.emplace_back("Using default [100]");
+        }
+
+        struct expected_parameter {
+            const char *label;
+            const char *variable;
+            unsigned value;
+        };
+        const expected_parameter parameters[] = {
+            {"Ring TX buffer refill batch", "[XLIO_RING_TX_BUFS_COMPENSATE]",
+             item.expected_compensate},
+            {"Ring TX buffer reuse factor", "[XLIO_RING_TX_BUFS_REUSE_FACTOR]",
+             item.expected_reuse_factor},
+        };
+        for (const auto &parameter : parameters) {
+            char line[128];
+            std::snprintf(line, sizeof(line), "%-30s %-26u %s", parameter.label, parameter.value,
+                          parameter.variable);
+            expected_strings.emplace_back(line);
+        }
+
+        ASSERT_NO_FATAL_FAILURE(check_env({{"XLIO_RING_TX_BUFS_COMPENSATE", item.compensate},
+                                           {"XLIO_RING_TX_BUFS_REUSE_FACTOR", item.reuse_factor}},
+                                          expected_strings));
+    }
 }
 
 /**
