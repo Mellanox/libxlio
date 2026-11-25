@@ -540,6 +540,11 @@ void print_env_vars_xlio_global_settings()
                       MCE_DEFAULT_TX_PREFETCH_BYTES, SYS_VAR_TX_PREFETCH_BYTES);
     VLOG_PARAM_NUMBER("Tx Bufs Batch TCP", safe_mce_sys().tx_bufs_batch_tcp,
                       MCE_DEFAULT_TX_BUFS_BATCH_TCP, SYS_VAR_TX_BUFS_BATCH_TCP);
+    VLOG_PARAM_NUMBER("Ring TX buffer refill batch", safe_mce_sys().ring_tx_bufs_compensate,
+                      MCE_DEFAULT_RING_TX_BUFS_COMPENSATE, SYS_VAR_RING_TX_BUFS_COMPENSATE);
+    VLOG_PARAM_STRING("Ring TX buffer reuse factor", safe_mce_sys().ring_tx_bufs_reuse_factor,
+                      MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR, SYS_VAR_RING_TX_BUFS_REUSE_FACTOR,
+                      std::to_string(safe_mce_sys().ring_tx_bufs_reuse_factor).c_str());
     VLOG_PARAM_NUMBER("Tx Segs Batch TCP", safe_mce_sys().tx_segs_batch_tcp,
                       MCE_DEFAULT_TX_SEGS_BATCH_TCP, SYS_VAR_TX_SEGS_BATCH_TCP);
     VLOG_PARAM_NUMBER("Tx Segs Ring Batch TCP", safe_mce_sys().tx_segs_ring_batch_tcp,

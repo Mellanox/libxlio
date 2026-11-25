@@ -792,6 +792,8 @@ void mce_sys_var::get_env_params()
     tx_prefetch_bytes = MCE_DEFAULT_TX_PREFETCH_BYTES;
     tx_bufs_batch_udp = MCE_DEFAULT_TX_BUFS_BATCH_UDP;
     tx_bufs_batch_tcp = MCE_DEFAULT_TX_BUFS_BATCH_TCP;
+    ring_tx_bufs_compensate = MCE_DEFAULT_RING_TX_BUFS_COMPENSATE;
+    ring_tx_bufs_reuse_factor = MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR;
     tx_segs_batch_tcp = MCE_DEFAULT_TX_SEGS_BATCH_TCP;
     tx_segs_ring_batch_tcp = MCE_DEFAULT_TX_SEGS_RING_BATCH_TCP;
     tx_segs_pool_batch_tcp = MCE_DEFAULT_TX_SEGS_POOL_BATCH_TCP;
@@ -1211,6 +1213,35 @@ void mce_sys_var::get_env_params()
 
     if ((env_ptr = getenv(SYS_VAR_TX_BUFS_BATCH_TCP))) {
         tx_bufs_batch_tcp = (uint32_t)std::max<int32_t>(atoi(env_ptr), 1);
+    }
+
+    if ((env_ptr = getenv(SYS_VAR_RING_TX_BUFS_COMPENSATE))) {
+        uint32_t value;
+        if (string_utils::parse_uint32_decimal(env_ptr, value) && value > 0U &&
+            value <= MCE_MAX_RING_TX_BUFS_COMPENSATE) {
+            ring_tx_bufs_compensate = value;
+        } else {
+            vlog_printf(VLOG_WARNING,
+                        "%s=%s must be an unsigned decimal integer in [1, %u]. "
+                        "Using default [%u].\n",
+                        SYS_VAR_RING_TX_BUFS_COMPENSATE, env_ptr, MCE_MAX_RING_TX_BUFS_COMPENSATE,
+                        MCE_DEFAULT_RING_TX_BUFS_COMPENSATE);
+            ring_tx_bufs_compensate = MCE_DEFAULT_RING_TX_BUFS_COMPENSATE;
+        }
+    }
+
+    if ((env_ptr = getenv(SYS_VAR_RING_TX_BUFS_REUSE_FACTOR))) {
+        uint32_t value;
+        if (string_utils::parse_uint32_decimal(env_ptr, value) && value > 0U) {
+            ring_tx_bufs_reuse_factor = value;
+        } else {
+            vlog_printf(VLOG_WARNING,
+                        "%s=%s must be an unsigned decimal integer in [1, %u]. "
+                        "Using default [%u].\n",
+                        SYS_VAR_RING_TX_BUFS_REUSE_FACTOR, env_ptr, UINT32_MAX,
+                        MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR);
+            ring_tx_bufs_reuse_factor = MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR;
+        }
     }
 
     if ((env_ptr = getenv(SYS_VAR_TX_SEGS_BATCH_TCP))) {

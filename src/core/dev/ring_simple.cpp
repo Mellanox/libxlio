@@ -17,7 +17,6 @@
 #define MODULE_HDR MODULE_NAME "%d:%s() "
 
 #define ALIGN_WR_DOWN(_num_wr_) (std::max(32, ((_num_wr_) & ~(0xf))))
-#define RING_TX_BUFS_COMPENSATE 256U
 
 #define RING_LOCK_AND_RUN(__lock__, __func_and_params__)                                           \
     __lock__.lock();                                                                               \
@@ -360,7 +359,7 @@ void ring_simple::create_resources()
     m_p_cq_mgr_rx = m_hqrx->get_rx_cq_mgr();
     m_p_cq_mgr_tx = m_hqtx->get_tx_cq_mgr();
 
-    init_tx_buffers(RING_TX_BUFS_COMPENSATE);
+    init_tx_buffers(safe_mce_sys().ring_tx_bufs_compensate);
 
     if (safe_mce_sys().cq_moderation_enable) {
         modify_cq_moderation(safe_mce_sys().cq_moderation_period_usec,
@@ -772,9 +771,10 @@ mem_buf_desc_t *ring_simple::get_tx_buffers(pbuf_type type, uint32_t n_num_mem_b
     mem_buf_desc_t *head = nullptr;
     mem_buf_desc_t **next;
     descq_t &pool = type == PBUF_ZEROCOPY ? m_zc_pool : m_tx_pool;
+    uint64_t &allocated = type == PBUF_ZEROCOPY ? m_zc_pool_allocated : m_tx_pool_allocated;
 
     if (unlikely(pool.size() < n_num_mem_bufs)) {
-        int count = std::max(RING_TX_BUFS_COMPENSATE, n_num_mem_bufs);
+        uint32_t count = std::max(safe_mce_sys().ring_tx_bufs_compensate, n_num_mem_bufs);
         if (request_more_tx_buffers(type, count, m_tx_lkey)) {
             /*
              * TODO Unify request_more_tx_buffers so ring_slave
@@ -795,6 +795,7 @@ mem_buf_desc_t *ring_simple::get_tx_buffers(pbuf_type type, uint32_t n_num_mem_b
         }
     }
 
+    allocated += n_num_mem_bufs;
     for (next = &head; n_num_mem_bufs > 0; --n_num_mem_bufs) {
         mem_buf_desc_t *pdesc = pool.get_and_pop_back();
         // We track number of elements in the list, so this check is to silent static analyzers.
@@ -812,19 +813,25 @@ mem_buf_desc_t *ring_simple::get_tx_buffers(pbuf_type type, uint32_t n_num_mem_b
 
 void ring_simple::return_to_global_pool()
 {
+    const uint32_t tx_return_bufs = m_tx_pool.size() / 2U;
     if (unlikely(m_tx_pool.size() > (m_tx_num_bufs / 2) &&
-                 m_tx_num_bufs >= RING_TX_BUFS_COMPENSATE * 2)) {
-        int return_bufs = m_tx_pool.size() / 2;
-        m_tx_num_bufs -= return_bufs;
+                 m_tx_num_bufs >= safe_mce_sys().ring_tx_bufs_compensate * 2U &&
+                 m_tx_pool_allocated / safe_mce_sys().ring_tx_bufs_reuse_factor >=
+                     tx_return_bufs)) {
+        m_tx_num_bufs -= tx_return_bufs;
         m_p_ring_stat->n_tx_num_bufs = m_tx_num_bufs;
-        g_buffer_pool_tx->put_buffers_thread_safe(&m_tx_pool, return_bufs);
+        g_buffer_pool_tx->put_buffers_thread_safe(&m_tx_pool, tx_return_bufs);
+        m_tx_pool_allocated = 0U;
     }
+    const uint32_t zc_return_bufs = m_zc_pool.size() / 2U;
     if (unlikely(m_zc_pool.size() > (m_zc_num_bufs / 2) &&
-                 m_zc_num_bufs >= RING_TX_BUFS_COMPENSATE * 2)) {
-        int return_bufs = m_zc_pool.size() / 2;
-        m_zc_num_bufs -= return_bufs;
+                 m_zc_num_bufs >= safe_mce_sys().ring_tx_bufs_compensate * 2U &&
+                 m_zc_pool_allocated / safe_mce_sys().ring_tx_bufs_reuse_factor >=
+                     zc_return_bufs)) {
+        m_zc_num_bufs -= zc_return_bufs;
         m_p_ring_stat->n_zc_num_bufs = m_zc_num_bufs;
-        g_buffer_pool_zc->put_buffers_thread_safe(&m_zc_pool, return_bufs);
+        g_buffer_pool_zc->put_buffers_thread_safe(&m_zc_pool, zc_return_bufs);
+        m_zc_pool_allocated = 0U;
     }
 }
 
