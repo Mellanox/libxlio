@@ -765,7 +765,10 @@ void ring_simple::inc_cq_moderation_stats()
     ++m_cq_moderation_info.packets;
 }
 
-// call under m_lock_ring_tx lock
+// Called under m_lock_ring_tx. Return exactly n_num_mem_bufs from the matching
+// ring cache, refilling it from the global pool if needed. A refill may be rounded
+// up to whole global batches, so ring ownership tracks the actual cache-size delta.
+// Only buffers handed to the caller contribute to the cache-allocation counter.
 mem_buf_desc_t *ring_simple::get_tx_buffers(pbuf_type type, uint32_t n_num_mem_bufs)
 {
     mem_buf_desc_t *head = nullptr;
@@ -775,7 +778,11 @@ mem_buf_desc_t *ring_simple::get_tx_buffers(pbuf_type type, uint32_t n_num_mem_b
 
     if (unlikely(pool.size() < n_num_mem_bufs)) {
         uint32_t count = std::max(safe_mce_sys().ring_tx_bufs_compensate, n_num_mem_bufs);
+        const size_t previous_size = pool.size();
         if (request_more_tx_buffers(type, count, m_tx_lkey)) {
+            // Count every descriptor fetched, including any rounding surplus that
+            // stays cached after this request is satisfied.
+            count = pool.size() - previous_size;
             /*
              * TODO Unify request_more_tx_buffers so ring_slave
              * keeps number of buffers instead of reinventing it in

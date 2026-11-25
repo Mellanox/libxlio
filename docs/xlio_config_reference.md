@@ -3527,9 +3527,9 @@ requests, and raised to at least
 >
 > **Maps to:** `XLIO_RING_TX_BUFS_COMPENSATE`
 
-Minimum number of buffers fetched from a global pool into a ring cache. Applies independently to copied TX buffers and zero-copy descriptors.
+Batch size for fetching buffers from a global pool into a ring cache. Applies independently to copied TX buffers and zero-copy descriptors.
 
-When a cache cannot satisfy a request for X buffers, the ring fetches max(this value, X) additional buffers. The full request is used, not just the shortage. This value also controls the initial copied-TX cache population and the minimum ring-owned count for returning buffers (twice this value).
+When a cache cannot satisfy a request for X buffers, the ring fetches max(this value, X) additional buffers, rounded up to a multiple of this value. The full request is used, not just the shortage. This value also controls the initial copied-TX cache population and the minimum ring-owned count for returning buffers (twice this value).
 
 Returns to the global pool require more than half of the ring-owned buffers to be free and the [`ring_tx_bufs_reuse_factor`](#performanceringstxring_tx_bufs_reuse_factor) condition to pass. Each return transfers half of the free buffers.
 
