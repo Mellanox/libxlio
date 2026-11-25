@@ -96,8 +96,8 @@ ring_slave::~ring_slave()
     }
 
     /* Release TX buffer poll */
-    g_buffer_pool_tx->put_buffers_thread_safe(&m_tx_pool, m_tx_pool.size());
-    g_buffer_pool_zc->put_buffers_thread_safe(&m_zc_pool, m_zc_pool.size());
+    g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, m_tx_pool.size());
+    g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, m_zc_pool.size());
 }
 
 void ring_slave::print_val()

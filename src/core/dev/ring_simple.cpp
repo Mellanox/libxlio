@@ -820,7 +820,7 @@ void ring_simple::return_to_global_pool()
                      tx_return_bufs)) {
         m_tx_num_bufs -= tx_return_bufs;
         m_p_ring_stat->n_tx_num_bufs = m_tx_num_bufs;
-        g_buffer_pool_tx->put_buffers_thread_safe(&m_tx_pool, tx_return_bufs);
+        g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, tx_return_bufs);
         m_tx_pool_allocated = 0U;
     }
     const uint32_t zc_return_bufs = m_zc_pool.size() / 2U;
@@ -830,7 +830,7 @@ void ring_simple::return_to_global_pool()
                      zc_return_bufs)) {
         m_zc_num_bufs -= zc_return_bufs;
         m_p_ring_stat->n_zc_num_bufs = m_zc_num_bufs;
-        g_buffer_pool_zc->put_buffers_thread_safe(&m_zc_pool, zc_return_bufs);
+        g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, zc_return_bufs);
         m_zc_pool_allocated = 0U;
     }
 }

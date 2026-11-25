@@ -73,6 +73,14 @@ public:
      */
     void put_buffers_thread_safe(descq_t *buffers, size_t count);
 
+    /**
+     * Return buffers from a queue containing only clean, unreferenced TX buffers,
+     * such as a ring's free-buffer cache. Each entry must have p_next_desc == nullptr.
+     * The caller must exclusively own the cache (ring TX lock or quiescent teardown).
+     * Prepare the batch in one pass before taking the global pool lock.
+     */
+    void put_clean_buffers_thread_safe(descq_t *buffers, size_t count);
+
     void put_buffers_thread_safe(mem_buf_desc_t *buff_list);
     void put_buffers_thread_safe(mem_buf_desc_t **buff_vec, size_t count);
     static void free_rx_lwip_pbuf_custom(struct pbuf *p_buff);
