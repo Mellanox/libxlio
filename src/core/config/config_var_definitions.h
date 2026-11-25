@@ -58,6 +58,8 @@ extern const config_var_info_t<bool> CONFIG_VAR_TX_NONBLOCKED_EAGAINS;
 extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_TX_PREFETCH_BYTES;
 extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_TX_BUFS_BATCH_UDP;
 extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_TX_BUFS_BATCH_TCP;
+extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_RING_TX_BUFS_COMPENSATE;
+extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_RING_TX_BUFS_REUSE_FACTOR;
 extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_TX_SEGS_BATCH_TCP;
 
 extern const config_var_info_t<bool> CONFIG_VAR_STRQ;
