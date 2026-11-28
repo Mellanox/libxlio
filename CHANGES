@@ -1,3 +1,22 @@
+Version 3.81.0-1:
+Date + Time 2026-11-28
+=============================================================
+Added:
+	- RM #5356698 Build Envoy support by default and select Nginx or Envoy at runtime
+	- RM #5398706 Preserve EPOLLRDHUP across epoll registration and rearming after TCP shutdown or failure
+	- RM #5094361 Allow relaxed ordering for XLIO-owned host memory registrations
+	- RM #4328542 Honor firewall marks, subnet prefixes, and inverted policy rules in transparent proxy setups
+	- RM #4541726 Configure the Envoy worker count with applications.envoy.workers_num
+
+Fixed:
+	- RM #5338566 Correct segmented TLS receive record accounting, discard unauthenticated data, and encode alerts correctly
+	- RM #5341734 Accept connections when the listen backlog is smaller than the worker count
+	- RM #5388503 Prevent worker deadlock during Envoy startup and listener addition under load
+	- RM #5341715 Avoid spurious EAGAIN warnings when RX completion queue waiters share a channel
+	- RM #5267303 Acknowledge LRO-coalesced TCP data promptly when it exceeds the advertised receive MSS
+	- RM #5337352 Correct the worker-thread configuration reference for blocking socket operations
+	- RM #5300483 Start bounded polling only after verified completion queue activity and correct worker CPU time and RX interrupt statistics
+
 Version 3.80.2-1:
 Date + Time 2026-10-08
 =============================================================
