@@ -53,3 +53,30 @@ bool xlio_allocator_hw::register_memory(ib_ctx_handler *p_ib_ctx_h)
 {
     return m_data && xlio_registrator::register_memory(m_data, m_size, p_ib_ctx_h);
 }
+
+// Return one immutable table whose address also identifies hardware heaps in
+// the registry. Its callbacks always operate on blocks created by this factory.
+const xlio_heap::hw_ops &xlio_allocator_hw::heap_operations()
+{
+    static const xlio_heap::hw_ops operations = {create_heap_block, register_heap_block,
+                                                 find_heap_lkey};
+    return operations;
+}
+
+// Construct the existing registered allocator; allocation follows in xlio_heap.
+xlio_allocator *xlio_allocator_hw::create_heap_block(alloc_t alloc_func, free_t free_func)
+{
+    return new xlio_allocator_hw(alloc_func, free_func);
+}
+
+// Forward registration using the concrete type paired with create_heap_block.
+bool xlio_allocator_hw::register_heap_block(xlio_allocator *block, ib_ctx_handler *p_ib_ctx_h)
+{
+    return static_cast<xlio_allocator_hw *>(block)->register_memory(p_ib_ctx_h);
+}
+
+// Forward lkey lookup without exposing registration dependencies to xlio_heap.
+uint32_t xlio_allocator_hw::find_heap_lkey(const xlio_allocator *block, ib_ctx_handler *p_ib_ctx_h)
+{
+    return static_cast<const xlio_allocator_hw *>(block)->find_lkey_by_ib_ctx(p_ib_ctx_h);
+}

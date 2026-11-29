@@ -6,6 +6,7 @@
 
 #include <mutex>
 #include "buffer_pool.h"
+#include "xlio_allocator_hw.h"
 
 #include <stdlib.h>
 
@@ -178,9 +179,10 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     , m_p_head(nullptr)
     , m_batch_size(type == BUFFER_POOL_TX ? safe_mce_sys().ring_tx_bufs_compensate : 0)
     , m_b_degraded(false)
-    , m_allocator_data(m_buf_size ? xlio_allocator_heap(alloc_func, free_func, true)
-                                  : xlio_allocator_heap(false))
-    , m_allocator_metadata(false)
+    , m_allocator_data(m_buf_size ? xlio_allocator_heap(alloc_func, free_func,
+                                                        &xlio_allocator_hw::heap_operations())
+                                  : xlio_allocator_heap())
+    , m_allocator_metadata()
 {
     size_t initial_pool_size;
 

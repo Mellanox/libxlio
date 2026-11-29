@@ -12,17 +12,20 @@
 
 #define MODULE_NAME "allocator"
 
-xlio_allocator_heap::xlio_allocator_heap(alloc_t alloc_func, free_t free_func, bool hw)
+// Obtain the shared heap without depending on any concrete hardware allocator.
+xlio_allocator_heap::xlio_allocator_heap(alloc_t alloc_func, free_t free_func,
+                                         const xlio_heap::hw_ops *hardware)
 {
-    m_p_heap = xlio_heap::get(alloc_func, free_func, hw);
+    m_p_heap = xlio_heap::get(alloc_func, free_func, hardware);
 
     if (!m_p_heap) {
         throw_xlio_exception("Couldn't create XLIO heap.");
     }
 }
 
-xlio_allocator_heap::xlio_allocator_heap(bool hw)
-    : xlio_allocator_heap(nullptr, nullptr, hw)
+// Default handles use the ordinary, growable metadata heap.
+xlio_allocator_heap::xlio_allocator_heap()
+    : xlio_allocator_heap(nullptr, nullptr)
 {
 }
 

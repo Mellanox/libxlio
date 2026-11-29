@@ -10,15 +10,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "util/sys_vars.h" // alloc_t, free_t
+#include "xlio_heap.h"
 
 class ib_ctx_handler;
-class xlio_heap;
 
 class xlio_allocator_heap {
 public:
-    xlio_allocator_heap(alloc_t alloc_func, free_t free_func, bool hw = false);
-    xlio_allocator_heap(bool hw = false);
+    // Non-owning handle: callbacks/backend identify a heap owned by the registry.
+    xlio_allocator_heap(alloc_t alloc_func, free_t free_func,
+                        const xlio_heap::hw_ops *hardware = nullptr);
+    xlio_allocator_heap();
     ~xlio_allocator_heap();
 
     void *alloc(size_t &size);
