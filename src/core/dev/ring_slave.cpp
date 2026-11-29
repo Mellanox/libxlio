@@ -38,6 +38,7 @@ ring_slave::ring_slave(int if_index, ring *parent, bool use_locks)
     , m_lock_ring_rx(get_new_lock("ring_slave:lock_rx", use_locks))
     , m_lock_ring_tx(get_new_lock("ring_slave:lock_tx", use_locks))
     , m_p_ring_stat(new ring_stats_t)
+    , m_rx_layout_capture(nullptr)
     , m_vlan(0)
     , m_flow_tag_enabled(false)
     , m_b_sysvar_eth_mc_l2_only_rules(safe_mce_sys().eth_mc_l2_only_rules)
@@ -75,12 +76,28 @@ ring_slave::ring_slave(int if_index, ring *parent, bool use_locks)
     m_zc_pool.set_id("ring_slave (%p) : m_zc_pool", this);
 
     xlio_stats_instance_create_ring_block(m_p_ring_stat.get());
+    // Assign the shared capture slot before the derived ring constructor
+    // creates its completion queues. The completed ring will need this slot
+    // when it registers its RX CQ with the publisher timer.
+    // This assignment does not enable recording. The derived ring constructor
+    // registers the local gate only after all of its resources are ready.
+    m_rx_layout_capture = xlio_rx_layout::register_ring(if_index);
 
     print_val();
 }
 
 ring_slave::~ring_slave()
 {
+    if (m_rx_layout_capture) {
+        // The derived ring destructor has already stopped RX processing and
+        // destroyed its completion queues. Their capture gates have therefore
+        // been removed from the timer registry.
+        // Only after those operations may close() make the final batch ready
+        // for the viewer or make this slot available to another ring. Neither
+        // an RX producer nor a registered gate may continue to use the slot
+        // after the ring gives up ownership.
+        xlio_rx_layout::close(*m_rx_layout_capture);
+    }
     print_val();
 
     if (m_p_ring_stat) {
