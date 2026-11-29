@@ -121,7 +121,8 @@ inline bool arm(slot &s, uint64_t observed, unsigned count)
     if (state(observed) != phase::idle || (observed & closed_bit) || !count || count > capacity) {
         return false;
     }
-    auto next = (observed & generation_mask) | (uint64_t(count) << target_shift) |
+    // Distinguish every request, including a rearm while a canceled RX attempt finishes.
+    auto next = ((observed + (1ULL << 32)) & generation_mask) | (uint64_t(count) << target_shift) |
         (uint64_t(count) << remaining_shift) | uint64_t(phase::recording);
     return s.control.compare_exchange_strong(observed, next, std::memory_order_acq_rel);
 }
@@ -150,7 +151,22 @@ inline void publish_attempt(slot &s, uint64_t token, const record *sample)
     if (left == 1) {
         next = with_state(next, phase::ready);
     }
-    s.control.store(next, std::memory_order_release);
+    s.control.compare_exchange_strong(token, next, std::memory_order_release,
+                                      std::memory_order_relaxed);
+}
+
+// Requires the exclusive capture file lock, just like the other reader operations.
+// RX may finish its copy, but its request token can no longer publish that copy.
+inline void cancel(slot &s)
+{
+    auto token = s.control.load(std::memory_order_acquire);
+    while (state(token) == phase::recording || state(token) == phase::ready) {
+        auto next = (token & (generation_mask | closed_bit)) |
+            uint64_t((token & closed_bit) ? phase::free : phase::idle);
+        if (s.control.compare_exchange_weak(token, next, std::memory_order_acq_rel)) {
+            return;
+        }
+    }
 }
 
 inline void close(slot &s)
@@ -224,7 +240,7 @@ inline bool reader_copy(slot &s, batch &out)
 }
 
 constexpr uint64_t magic = 0x584c494f52584c31ULL;
-constexpr uint32_t version = 3;
+constexpr uint32_t version = 4;
 struct alignas(64) region {
     std::atomic<uint64_t> signature {0};
     uint32_t abi_version = version;
@@ -236,10 +252,6 @@ struct alignas(64) region {
     std::array<slot, max_rings> slots {};
     region() { signature.store(magic, std::memory_order_release); }
 };
-inline size_t extension_offset(size_t base_size)
-{
-    return (base_size + 63U) & ~size_t(63U);
-}
 inline bool valid_region(const region &r)
 {
     return r.signature.load(std::memory_order_acquire) == magic && r.abi_version == version &&

@@ -318,3 +318,46 @@ TEST(rx_layout_capture, rejects_previous_capture_abi)
     r.abi_version = 2;
     EXPECT_FALSE(valid_region(r));
 }
+
+TEST(rx_layout_capture, fresh_request_publishes_only_its_own_records)
+{
+    slot s;
+    ASSERT_TRUE(register_slot(s, 7));
+    ASSERT_TRUE(arm(s, s.control.load(), 2));
+    const auto previous_request = begin(s);
+    cancel(s);
+    EXPECT_EQ(phase::idle, state(s.control.load()));
+    ASSERT_TRUE(arm(s, s.control.load(), 2));
+    record old_sample {};
+    old_sample.sw_time_ns = 1;
+    publish_attempt(s, previous_request, &old_sample);
+    EXPECT_EQ(0U, captured(s.control.load()));
+    record fresh_sample {};
+    fresh_sample.sw_time_ns = 2;
+    publish_attempt(s, begin(s), &fresh_sample);
+    publish_attempt(s, begin(s), &fresh_sample);
+    batch b;
+    ASSERT_TRUE(reader_copy(s, b));
+    ASSERT_EQ(2U, b.count);
+    EXPECT_EQ(2U, b.records[0].sw_time_ns);
+    EXPECT_EQ(2U, b.records[1].sw_time_ns);
+    EXPECT_NE(previous_request >> 32, b.generation);
+}
+
+TEST(rx_layout_capture, cancelled_closed_slots_can_be_registered_again)
+{
+    for (bool close_first : {false, true}) {
+        slot s;
+        ASSERT_TRUE(register_slot(s, 7));
+        ASSERT_TRUE(arm(s, s.control.load(), 2));
+        if (close_first) {
+            xlio_rx_layout::close(s);
+            cancel(s);
+        } else {
+            cancel(s);
+            xlio_rx_layout::close(s);
+        }
+        EXPECT_EQ(phase::free, state(s.control.load()));
+        EXPECT_TRUE(register_slot(s, 8));
+    }
+}

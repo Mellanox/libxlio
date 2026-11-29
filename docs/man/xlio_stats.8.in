@@ -72,6 +72,10 @@ RX analysis (--rx-analysis, optionally -C/--csv_file PATH):
   --rx-samples N: up to N packet completions per ring per batch (1..256).
   Excluded packets count toward N. An LRO aggregate is one completion.
   Capture runs only on request; closing a ring publishes its partial batch.
+  Each session starts fresh and cancels outstanding requests when it exits.
+  Requests left by a killed viewer are reclaimed by the publisher timer.
+  Controls and headers use xliostat-rx.<pid>, created with owner-only access (0600).
+  New CSV files are also created with owner-only access (0600).
   No traffic / Collecting samples: empty / partial batch.
   Sizes are bytes. Missing or inapplicable values are '-'.
   Histograms group identical layouts, reasons and categories, not exact ACKs
@@ -120,7 +124,7 @@ RX analysis (--rx-analysis, optionally -C/--csv_file PATH):
   not NIC clock values or a measurement of aggregation duration.
     batch: Display update number.
     ring-id: Process-wide monotonic ring registration ID.
-    ring-generation: Capture-slot generation; disambiguates slot reuse.
+    ring-generation: Capture request generation; disambiguates requests and slot reuse.
     ifindex: Interface index.
     flow-id: Directional-flow ID retained across batches; bounded to 4096 active IDs.
     tuple: Interface, source/destination IP:port and VLAN context; eviction gives a new ID.
@@ -221,16 +225,22 @@ RX analysis (--rx-analysis, optionally -C/--csv_file PATH):
 .fi
 
 .PP
-The target must provide this version of the capture extension. Write access to
-its statistics file is required. One capture reader may hold the exclusive file
-lock; ordinary statistics readers can run concurrently. Capture cannot be combined
-with view, details, socket-filter, logging, reset or dump options. The interval
-must be at least one second; -c counts display updates (zero means unlimited).
+The target must provide this version of the private capture file. Write access to
+xliostat-rx.<pid> is required. One capture reader may hold its exclusive file
+lock; ordinary statistics readers can run concurrently using xliostat.<pid>. 
+Capture cannot be combined with view, details, socket-filter, logging, reset or
+dump options. The interval must be at least one second; -c counts display updates
+(zero means unlimited).
 .PP
 Capture adds a state check to each successful packet completion while inactive.
-If a reader exits, its bounded request may finish and be adopted by a later reader.
+Each session discards unfinished or unread batches from previous sessions and
+starts with its requested sample count. Normal exit cancels pending requests;
+after SIGKILL, the publisher timer reclaims them on its next scheduled check.
+A completion already being recorded may finish its copy but cannot publish into
+a newer request.
 There are 16 capture slots per process. Closed unread slots stay pinned until
-consumed; rings denied a slot continue networking but remain unsampled. The view
+consumed or cancelled. Ring registration also reclaims abandoned requests before
+reporting slot exhaustion; rings denied a slot continue networking but remain unsampled. The view
 reports coverage limitations. Samples are completion layouts, not PCIe transaction
 sizes or wire sizes including FCS/preamble. Percentages describe sampled bursts,
 not all traffic during the display interval.
