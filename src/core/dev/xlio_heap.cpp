@@ -5,9 +5,10 @@
  */
 
 #include "xlio_heap.h"
-#include "xlio_allocator_hw.h"
+#include "xlio_allocator.h"
 
 #include <algorithm>
+#include <errno.h>
 #include <mutex>
 #include <unordered_map>
 #include <unistd.h>
@@ -28,11 +29,12 @@ xlio_memory_cb_t g_user_memory_cb = nullptr;
 struct heap_key {
     alloc_t alloc_func;
     free_t free_func;
-    bool hw;
+    const xlio_heap::hw_ops *hardware;
 
     bool operator==(const heap_key &key) const
     {
-        return key.alloc_func == alloc_func && key.free_func == free_func && key.hw == hw;
+        return key.alloc_func == alloc_func && key.free_func == free_func &&
+            key.hardware == hardware;
     }
 };
 
@@ -41,7 +43,7 @@ template <> class hash<heap_key> {
 public:
     size_t operator()(const heap_key &key) const
     {
-        return ((size_t)key.alloc_func ^ (size_t)key.free_func ^ key.hw);
+        return ((size_t)key.alloc_func ^ (size_t)key.free_func ^ (size_t)key.hardware);
     }
 };
 } // namespace std
@@ -50,22 +52,30 @@ static std::unordered_map<heap_key, xlio_heap *> s_heap_map;
 static lock_mutex s_heap_lock;
 static size_t s_pagesize;
 
+// Share heaps by callbacks and backend identity. Reject incomplete hardware
+// operations before allocating or publishing a heap in the registry.
 /*static*/
-xlio_heap *xlio_heap::get(alloc_t alloc_func, free_t free_func, bool hw)
+xlio_heap *xlio_heap::get(alloc_t alloc_func, free_t free_func, const hw_ops *hardware)
 {
     std::lock_guard<decltype(s_heap_lock)> lock(s_heap_lock);
+
+    if (hardware &&
+        (!hardware->create_block || !hardware->register_memory || !hardware->find_lkey)) {
+        errno = EINVAL;
+        throw_xlio_exception("Incomplete hardware operations for XLIO heap.");
+    }
 
     if (!alloc_func) {
         // Free is pointless without allocation function. Reset it for the key.
         free_func = nullptr;
     }
 
-    heap_key key = {.alloc_func = alloc_func, .free_func = free_func, .hw = hw};
+    heap_key key = {.alloc_func = alloc_func, .free_func = free_func, .hardware = hardware};
     auto item = s_heap_map.find(key);
     xlio_heap *heap = (item == s_heap_map.end()) ? nullptr : item->second;
 
     if (!heap) {
-        heap = new xlio_heap(alloc_func, free_func, hw);
+        heap = new xlio_heap(alloc_func, free_func, hardware);
         s_heap_map[key] = heap;
     }
     return heap;
@@ -91,9 +101,11 @@ void xlio_heap::finalize()
     s_heap_map.clear();
 }
 
-xlio_heap::xlio_heap(alloc_t alloc_func, free_t free_func, bool hw)
+// Allocate the first backing block eagerly, retaining the current startup and
+// hardware-registration timing.
+xlio_heap::xlio_heap(alloc_t alloc_func, free_t free_func, const hw_ops *hardware)
     : m_latest_offset(0)
-    , m_b_hw(hw)
+    , m_hardware(hardware)
     , m_p_alloc_func(alloc_func)
     , m_p_free_func(free_func)
 {
@@ -102,6 +114,8 @@ xlio_heap::xlio_heap(alloc_t alloc_func, free_t free_func, bool hw)
     }
 }
 
+// Delete through the allocator's virtual destructor so hardware registrations
+// are released before their memory, while ordinary blocks need no IB contexts.
 xlio_heap::~xlio_heap()
 {
     for (auto &block : m_blocks) {
@@ -110,27 +124,31 @@ xlio_heap::~xlio_heap()
     m_blocks.clear();
 }
 
+// Allocate a backing block, registering it only through the supplied hardware
+// operations. Ordinary metadata blocks retain their existing hugepage preference.
 bool xlio_heap::expand(size_t size /*=0*/)
 {
     void *data;
-    xlio_allocator_hw *block;
+    xlio_allocator *block;
 
-    if (!size && m_b_hw) {
+    if (!size && is_hw()) {
         size = (m_p_alloc_func && safe_mce_sys().memory_limit_user)
             ? safe_mce_sys().memory_limit_user
             : safe_mce_sys().memory_limit;
     }
     size = size ?: safe_mce_sys().heap_metadata_block;
 
-    if (!m_p_alloc_func && !m_b_hw) {
-        block = new xlio_allocator_hw(ALLOC_TYPE_PREFER_HUGE);
+    if (is_hw()) {
+        block = m_hardware->create_block(m_p_alloc_func, m_p_free_func);
+    } else if (!m_p_alloc_func) {
+        block = new xlio_allocator(ALLOC_TYPE_PREFER_HUGE);
     } else {
-        block = new xlio_allocator_hw(m_p_alloc_func, m_p_free_func);
+        block = new xlio_allocator(m_p_alloc_func, m_p_free_func);
     }
 
     data = block ? block->alloc(size) : nullptr;
-    if (m_b_hw && data) {
-        if (!block->register_memory(nullptr)) {
+    if (is_hw() && data) {
+        if (!m_hardware->register_memory(block, nullptr)) {
             data = nullptr;
         }
     }
@@ -141,7 +159,7 @@ bool xlio_heap::expand(size_t size /*=0*/)
     m_blocks.push_back(block);
     m_latest_offset = 0;
 
-    if (m_b_hw && g_user_memory_cb) {
+    if (is_hw() && g_user_memory_cb) {
         g_user_memory_cb(data, size, block->page_size());
     }
 
@@ -154,6 +172,8 @@ error:
     return false;
 }
 
+// Carve a page-rounded portion from the latest block. Only ordinary heaps may
+// expand; a failed request leaves size and the current allocation offset intact.
 void *xlio_heap::alloc(size_t &size)
 {
     std::lock_guard<decltype(m_lock)> lock(m_lock);
@@ -165,7 +185,7 @@ repeat:
     if (actual_size + m_latest_offset <= m_blocks.back()->size()) {
         data = (void *)((uintptr_t)m_blocks.back()->data() + m_latest_offset);
         m_latest_offset += actual_size;
-    } else if (!m_b_hw) {
+    } else if (!is_hw()) {
         if (expand(std::max(safe_mce_sys().heap_metadata_block, actual_size))) {
             goto repeat;
         }
@@ -177,16 +197,19 @@ repeat:
     return data;
 }
 
+// Forward registration for hardware heaps; ordinary heaps do not register memory.
 bool xlio_heap::register_memory(ib_ctx_handler *p_ib_ctx_h)
 {
     std::lock_guard<decltype(m_lock)> lock(m_lock);
 
-    return m_b_hw && m_blocks.size() ? m_blocks.back()->register_memory(p_ib_ctx_h) : false;
+    return is_hw() && !m_blocks.empty() ? m_hardware->register_memory(m_blocks.back(), p_ib_ctx_h)
+                                        : false;
 }
 
+// Hardware heaps have one backing block. Ordinary heaps have no registered lkey.
 uint32_t xlio_heap::find_lkey_by_ib_ctx(ib_ctx_handler *p_ib_ctx_h) const
 {
     // Current implementation doesn't support runtime registrations, lock is not necessary.
-    return m_b_hw && m_blocks.size() ? m_blocks.back()->find_lkey_by_ib_ctx(p_ib_ctx_h)
-                                     : LKEY_ERROR;
+    return is_hw() && !m_blocks.empty() ? m_hardware->find_lkey(m_blocks.back(), p_ib_ctx_h)
+                                        : LKEY_ERROR;
 }
