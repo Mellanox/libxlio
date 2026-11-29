@@ -98,6 +98,7 @@ unit_tests_SOURCES = \
 	config/parameter_descriptor.cpp \
 	config/schema_analyzer.cpp \
 	config/sys_vars.cpp \
+	dev/xlio_allocator_test.cpp \
 	job_queue/job_queue_test.cpp \
 	proto/mapping_test.cpp \
 	proto/transparent_bind_plan_test.cpp \
@@ -144,6 +145,8 @@ unit_tests_SOURCES = \
 	$(top_builddir)/src/core/util/sys_vars.cpp \
 	$(top_builddir)/src/core/util/sys_vars_configurator.cpp \
 	$(top_builddir)/src/core/util/file_utils.cpp \
+	$(top_builddir)/src/core/dev/xlio_allocator.cpp \
+	$(top_builddir)/src/core/util/hugepage_mgr.cpp \
 	$(top_builddir)/src/vlogger/vlogger.cpp
 
 
