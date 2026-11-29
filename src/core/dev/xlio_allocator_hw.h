@@ -9,6 +9,7 @@
 
 #include "xlio_allocator.h"
 #include "xlio_registrator.h"
+#include "xlio_heap.h"
 
 class xlio_allocator_hw : public xlio_allocator, public xlio_registrator {
 public:
@@ -20,6 +21,14 @@ public:
     void *alloc_and_reg_mr(size_t size, ib_ctx_handler *p_ib_ctx_h, uint64_t access);
     void *alloc_and_reg_mr(size_t size, ib_ctx_handler *p_ib_ctx_h);
     bool register_memory(ib_ctx_handler *p_ib_ctx_h);
+
+    // Stable factory/registration operations for the process-wide hardware heaps.
+    static const xlio_heap::hw_ops &heap_operations();
+
+private:
+    static xlio_allocator *create_heap_block(alloc_t alloc_func, free_t free_func);
+    static bool register_heap_block(xlio_allocator *block, ib_ctx_handler *p_ib_ctx_h);
+    static uint32_t find_heap_lkey(const xlio_allocator *block, ib_ctx_handler *p_ib_ctx_h);
 };
 
 #endif /* _XLIO_DEV_XLIO_ALLOCATOR_HW_H_ */
