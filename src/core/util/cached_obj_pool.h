@@ -8,7 +8,7 @@
 #define CACHED_OBJ_POOL_H
 
 #include <utility>
-#include "dev/allocator.h"
+#include "dev/xlio_allocator_heap.h"
 #include "utils/lock_wrapper.h"
 
 template <typename T> class cached_obj_pool : lock_spin {
