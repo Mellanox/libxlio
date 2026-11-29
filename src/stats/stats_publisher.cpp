@@ -14,6 +14,7 @@
 #include "core/util/xlio_stats.h"
 #include "stats/stats_data_reader.h"
 #include <new>
+#include <sys/file.h>
 
 #define MODULE_NAME "STATS: "
 
@@ -30,6 +31,89 @@ static sh_mem_info_t g_sh_mem_info;
 static sh_mem_t *g_sh_mem;
 static sh_mem_t g_local_sh_mem;
 static xlio_rx_layout::region *g_rx_layout_region = nullptr;
+static int g_rx_layout_fd = -1;
+static char g_rx_layout_filename[PATH_MAX] = {};
+
+static void close_rx_capture()
+{
+    if (g_rx_layout_region) {
+        if (munmap(g_rx_layout_region, sizeof(xlio_rx_layout::region)) != 0) {
+            vlog_printf(VLOG_ERROR, "Failed to unmap RX capture: %s\n", strerror(errno));
+        }
+        g_rx_layout_region = nullptr;
+    }
+    if (g_rx_layout_fd >= 0) {
+        close(g_rx_layout_fd);
+        g_rx_layout_fd = -1;
+        if (!g_is_forked_child) {
+            unlink(g_rx_layout_filename);
+        }
+    }
+}
+
+static void open_rx_capture(const char *directory)
+{
+    int length = snprintf(g_rx_layout_filename, sizeof(g_rx_layout_filename), "%s/xliostat-rx.%d",
+                          directory, getpid());
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(g_rx_layout_filename)) {
+        vlog_printf(VLOG_ERROR, "RX capture filename is too long\n");
+        return;
+    }
+    // Create a new file with owner-only access. The mode argument does not
+    // change the permissions of an existing file, so do not reuse a path that
+    // another process created. Exclusive creation also rejects symbolic links.
+    // If creation fails, leave that path unchanged and keep capture disabled.
+    // Ordinary XLIO operation and statistics do not depend on this file.
+    g_rx_layout_fd =
+        open(g_rx_layout_filename, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (g_rx_layout_fd < 0) {
+        vlog_printf(VLOG_ERROR, "Cannot create RX capture %s; capture is disabled: %s\n",
+                    g_rx_layout_filename, strerror(errno));
+        return;
+    }
+    if (ftruncate(g_rx_layout_fd, sizeof(xlio_rx_layout::region)) != 0) {
+        vlog_printf(VLOG_ERROR, "Cannot size RX capture %s: %s\n", g_rx_layout_filename,
+                    strerror(errno));
+        close_rx_capture();
+        return;
+    }
+    void *address = mmap(nullptr, sizeof(xlio_rx_layout::region), PROT_READ | PROT_WRITE,
+                         MAP_SHARED, g_rx_layout_fd, 0);
+    if (address == MAP_FAILED) {
+        vlog_printf(VLOG_ERROR, "Cannot map RX capture %s: %s\n", g_rx_layout_filename,
+                    strerror(errno));
+        close_rx_capture();
+        return;
+    }
+    g_rx_layout_region = new (address) xlio_rx_layout::region;
+}
+
+// A viewer owns a separate open-file description and holds its lock for the
+// whole session. Our timer and registration path share a descriptor, so they
+// also need an in-process lock around probing, cancellation and unlocking.
+// Use the reader object's lock, which is reconstructed after fork.
+void stats_data_reader::reap_abandoned_rx_capture()
+{
+    std::lock_guard<lock_spin> lock(m_lock_data_map);
+    if (!g_rx_layout_region) {
+        return;
+    }
+    bool pending = false;
+    for (const auto &slot : g_rx_layout_region->slots) {
+        auto phase = xlio_rx_layout::state(slot.control.load(std::memory_order_relaxed));
+        pending |=
+            phase == xlio_rx_layout::phase::recording || phase == xlio_rx_layout::phase::ready;
+    }
+    if (!pending || flock(g_rx_layout_fd, LOCK_EX | LOCK_NB) != 0) {
+        return;
+    }
+    for (auto &slot : g_rx_layout_region->slots) {
+        xlio_rx_layout::cancel(slot);
+    }
+    if (flock(g_rx_layout_fd, LOCK_UN) != 0) {
+        vlog_printf(VLOG_ERROR, "Cannot unlock RX capture: %s\n", strerror(errno));
+    }
+}
 
 // statistic file
 FILE *g_stats_file = NULL;
@@ -86,6 +170,7 @@ void stats_data_reader::handle_timer_expired(void *ctx)
 {
     NOT_IN_USE(ctx);
 
+    reap_abandoned_rx_capture();
     if (!should_write()) {
         return;
     }
@@ -165,9 +250,7 @@ void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xli
     }
     BULLSEYE_EXCLUDE_BLOCK_END
 
-    shmem_size =
-        xlio_rx_layout::extension_offset(SHMEM_STATS_SIZE(safe_mce_sys().stats_fd_num_monitor)) +
-        sizeof(xlio_rx_layout::region);
+    shmem_size = SHMEM_STATS_SIZE(safe_mce_sys().stats_fd_num_monitor);
     g_sh_mem_info.shmem_size = shmem_size;
     buf = malloc(shmem_size);
     if (buf == NULL) {
@@ -267,9 +350,7 @@ success:
     g_sh_mem->fd_dump_log_level = STATS_FD_STATISTICS_LOG_LEVEL_DEFAULT;
 
     if (g_sh_mem_info.p_sh_stats && g_sh_mem_info.p_sh_stats != MAP_FAILED) {
-        size_t offset =
-            xlio_rx_layout::extension_offset(SHMEM_STATS_SIZE(safe_mce_sys().stats_fd_num_monitor));
-        g_rx_layout_region = new (static_cast<char *>(p_shmem) + offset) xlio_rx_layout::region;
+        open_rx_capture(dir_path);
     }
 
     // ReMap internal log level to ShMem area
@@ -294,7 +375,7 @@ shmem_error:
 
 void xlio_shmem_stats_close()
 {
-    g_rx_layout_region = nullptr;
+    close_rx_capture();
     if (g_sh_mem_info.p_sh_stats && g_sh_mem_info.p_sh_stats != MAP_FAILED) {
         __log_dbg("file '%s' fd %d shared memory at %p with %d max blocks",
                   g_sh_mem_info.filename_sh_stats, g_sh_mem_info.fd_sh_stats,
@@ -818,9 +899,14 @@ xlio_rx_layout::slot *xlio_rx_layout::register_ring(uint32_t if_index)
     if (!g_rx_layout_region) {
         return nullptr;
     }
-    for (auto &slot : g_rx_layout_region->slots) {
-        if (register_slot(slot, if_index)) {
-            return &slot;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        for (auto &slot : g_rx_layout_region->slots) {
+            if (register_slot(slot, if_index)) {
+                return &slot;
+            }
+        }
+        if (attempt == 0) {
+            g_p_stats_data_reader->reap_abandoned_rx_capture();
         }
     }
     g_rx_layout_region->registration_failures.fetch_add(1, std::memory_order_relaxed);

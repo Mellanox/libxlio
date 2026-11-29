@@ -1750,8 +1750,6 @@ void clean_inactive_sh_ibj()
 {
     DIR *dir;
     struct dirent *dirent;
-    int module_name_size = strlen(MODULE_NAME);
-    int pid_offset = module_name_size + 1;
 
     dir = opendir(user_params.xlio_stats_path.c_str());
     if (dir == NULL) {
@@ -1760,9 +1758,10 @@ void clean_inactive_sh_ibj()
     }
     dirent = readdir(dir);
     while (dirent != NULL && !user_params.forbid_cleaning) {
-        if (!strncmp("xliostat.", dirent->d_name, module_name_size)) {
+        if (!strncmp("xliostat.", dirent->d_name, strlen("xliostat.")) ||
+            !strncmp("xliostat-rx.", dirent->d_name, strlen("xliostat-rx."))) {
             bool proccess_running = false;
-            proccess_running = check_if_process_running(dirent->d_name + pid_offset);
+            proccess_running = check_if_process_running(strrchr(dirent->d_name, '.') + 1);
             if (!proccess_running) {
                 char to_delete[PATH_MAX + 1] = {0};
                 int n = snprintf(to_delete, sizeof(to_delete), "%s/%s",
@@ -1795,7 +1794,7 @@ char *look_for_xlio_stat_active_sh_obj(char *app_name)
     dirent = readdir(dir);
 
     while (dirent != NULL && !found) {
-        if (!strncmp("xliostat.", dirent->d_name, module_name_size)) {
+        if (!strncmp("xliostat.", dirent->d_name, strlen("xliostat."))) {
             found = check_if_process_running(dirent->d_name + pid_offset);
             if (app_name && found) {
                 found = check_if_app_match(app_name, dirent->d_name + pid_offset);
@@ -2437,7 +2436,7 @@ void get_all_processes_pids(std::vector<int> &pids)
     }
 
     for (struct dirent *dirent = readdir(dir); dirent != NULL; dirent = readdir(dir)) {
-        if (!strncmp("xliostat.", dirent->d_name, MODULE_NAME_SIZE)) {
+        if (!strncmp("xliostat.", dirent->d_name, PID_OFFSET)) {
             char *pid_str = dirent->d_name + PID_OFFSET;
             if (check_if_process_running(pid_str)) {
                 errno = 0;

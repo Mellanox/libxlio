@@ -29,6 +29,7 @@ class stats_data_reader : public timer_handler {
 public:
     stats_data_reader();
     void handle_timer_expired(void *ctx);
+    void reap_abandoned_rx_capture();
     void register_to_timer();
     void add_data_reader(void *local_addr, void *shm_addr, int size);
     void *pop_data_reader(void *local_addr);

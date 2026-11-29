@@ -6,7 +6,6 @@
 #ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
-#include "core/util/xlio_stats.h"
 #include "rx_layout_summary.h"
 #include "rx_analysis_csv.h"
 #include <fstream>
@@ -16,7 +15,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
-#include <limits>
 #include <memory>
 #include <signal.h>
 #include <sys/file.h>
@@ -42,6 +40,21 @@ struct mapping {
         }
         if (fd >= 0) {
             close(fd);
+        }
+    }
+};
+struct capture_session {
+    xlio_rx_layout::region &capture;
+    explicit capture_session(xlio_rx_layout::region &r)
+        : capture(r)
+    {
+        reset();
+    }
+    ~capture_session() { reset(); }
+    void reset()
+    {
+        for (auto &slot : capture.slots) {
+            xlio_rx_layout::cancel(slot);
         }
     }
 };
@@ -145,7 +158,7 @@ int print_rx_analysis(int pid, const std::string &directory, unsigned samples, i
                 capacity);
         return 1;
     }
-    const std::string path = directory + "/xliostat." + std::to_string(pid);
+    const std::string path = directory + "/xliostat-rx." + std::to_string(pid);
     mapping m;
     m.fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
     if (m.fd < 0) {
@@ -158,47 +171,17 @@ int print_rx_analysis(int pid, const std::string &directory, unsigned samples, i
         return 1;
     }
     struct stat info {};
-    if (fstat(m.fd, &info) || info.st_size < static_cast<off_t>(sizeof(sh_mem_t))) {
-        fprintf(stderr, "xliostat: incomplete statistics header\n");
+    if (fstat(m.fd, &info) || info.st_size < static_cast<off_t>(sizeof(region))) {
+        fprintf(stderr, "xliostat: incomplete RX capture file\n");
         return 1;
     }
-    m.size = sizeof(sh_mem_t);
-    m.address = mmap(nullptr, m.size, PROT_READ, MAP_SHARED, m.fd, 0);
-    if (m.address == MAP_FAILED) {
-        fprintf(stderr, "xliostat: cannot map statistics header: %s\n", strerror(errno));
-        return 1;
-    }
-    auto *header = static_cast<const sh_mem_t *>(m.address);
-    if (memcmp(header->stats_protocol_ver, STATS_PROTOCOL_VER,
-               std::min(sizeof(header->stats_protocol_ver), sizeof(STATS_PROTOCOL_VER))) != 0) {
-        fprintf(stderr, "xliostat: incompatible statistics protocol\n");
-        return 1;
-    }
-    size_t sockets = header->max_skt_inst_num;
-    const size_t limit =
-        (std::numeric_limits<size_t>::max() - sizeof(sh_mem_t) - sizeof(region) - 63U) /
-        sizeof(socket_instance_block_t);
-    if (sockets > limit) {
-        fprintf(stderr, "xliostat: invalid statistics size\n");
-        return 1;
-    }
-    size_t offset = extension_offset(SHMEM_STATS_SIZE(sockets));
-    size_t full_size = offset + sizeof(region);
-    if (static_cast<uint64_t>(info.st_size) < full_size) {
-        fprintf(stderr, "xliostat: RX analysis capture is not supported by this library\n");
-        return 1;
-    }
-    if (munmap(m.address, m.size) != 0) {
-        fprintf(stderr, "xliostat: cannot unmap statistics header: %s\n", strerror(errno));
-        return 1;
-    }
-    m.size = full_size;
+    m.size = sizeof(region);
     m.address = mmap(nullptr, m.size, PROT_READ | PROT_WRITE, MAP_SHARED, m.fd, 0);
     if (m.address == MAP_FAILED) {
         fprintf(stderr, "xliostat: cannot map RX capture: %s\n", strerror(errno));
         return 1;
     }
-    auto *capture = reinterpret_cast<region *>(static_cast<char *>(m.address) + offset);
+    auto *capture = static_cast<region *>(m.address);
     if (!valid_region(*capture)) {
         fprintf(stderr, "xliostat: unsupported RX capture version or record layout\n");
         return 1;
@@ -209,12 +192,18 @@ int print_rx_analysis(int pid, const std::string &directory, unsigned samples, i
         // Open without truncation first. Comparing the open inode also handles
         // hard links/symlinks. Reopen this descriptor via procfs, never the
         // user-supplied path, so a rename cannot race the alias check.
-        csv_target.fd = open(csv_path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
-        struct stat destination {};
+        csv_target.fd = open(csv_path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        struct stat destination {
+        }, statistics {};
+        const auto statistics_path = directory + "/xliostat." + std::to_string(pid);
+        const bool have_statistics = stat(statistics_path.c_str(), &statistics) == 0;
         if (csv_target.fd < 0 || fstat(csv_target.fd, &destination) ||
-            (destination.st_dev == info.st_dev && destination.st_ino == info.st_ino)) {
+            (destination.st_dev == info.st_dev && destination.st_ino == info.st_ino) ||
+            (have_statistics && destination.st_dev == statistics.st_dev &&
+             destination.st_ino == statistics.st_ino)) {
             fprintf(stderr,
-                    "xliostat: CSV must be writable and distinct from the live statistics file\n");
+                    "xliostat: CSV must be writable and distinct from the live statistics and "
+                    "capture files\n");
             return 1;
         }
         csv.open("/proc/self/fd/" + std::to_string(csv_target.fd));
@@ -224,6 +213,7 @@ int print_rx_analysis(int pid, const std::string &directory, unsigned samples, i
         }
         csv_header(csv);
     }
+    capture_session session(*capture);
     analyzer analysis;
     auto sample_batch = std::make_unique<batch>();
     signals signal_guard;
@@ -303,6 +293,10 @@ RX analysis (--rx-analysis, optionally -C/--csv_file PATH):
   --rx-samples N: up to N packet completions per ring per batch (1..256).
   Excluded packets count toward N. An LRO aggregate is one completion.
   Capture runs only on request; closing a ring publishes its partial batch.
+  Each session starts fresh and cancels outstanding requests when it exits.
+  Requests left by a killed viewer are reclaimed by the publisher timer.
+  Controls and headers use xliostat-rx.<pid>, created with owner-only access (0600).
+  New CSV files are also created with owner-only access (0600).
   No traffic / Collecting samples: empty / partial batch.
   Sizes are bytes. Missing or inapplicable values are '-'.
   Histograms group identical layouts, reasons and categories, not exact ACKs
@@ -351,7 +345,7 @@ RX analysis (--rx-analysis, optionally -C/--csv_file PATH):
   not NIC clock values or a measurement of aggregation duration.
     batch: Display update number.
     ring-id: Process-wide monotonic ring registration ID.
-    ring-generation: Capture-slot generation; disambiguates slot reuse.
+    ring-generation: Capture request generation; disambiguates requests and slot reuse.
     ifindex: Interface index.
     flow-id: Directional-flow ID retained across batches; bounded to 4096 active IDs.
     tuple: Interface, source/destination IP:port and VLAN context; eviction gives a new ID.
