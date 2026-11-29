@@ -36,6 +36,7 @@
 #include "event/poll_group.h"
 #include "event/vlogger_timer_handler.h"
 #include "dev/buffer_pool.h"
+#include "dev/xlio_heap.h"
 #include "dev/ib_ctx_handler_collection.h"
 #include "dev/net_device_table_mgr.h"
 #include "proto/ip_frag.h"
