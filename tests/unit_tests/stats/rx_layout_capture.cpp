@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 #include "util/rx_layout_capture.h"
+#include "stats/rx_capture_gate.h"
 #include <chrono>
 #include <gtest/gtest.h>
 #include <new>
@@ -237,8 +238,6 @@ TEST(rx_layout_capture, repeated_process_handoffs_do_not_mix_batches)
 TEST(rx_layout_capture, fast_predicate_is_true_only_for_recording)
 {
     slot s;
-    EXPECT_FALSE(recording_requested(*recording_control(nullptr)));
-    EXPECT_EQ(&s.control, recording_control(&s));
     for (auto p : {phase::free, phase::initializing, phase::idle, phase::recording, phase::ready}) {
         for (auto closed : {uint64_t(0), closed_bit}) {
             s.control.store((uint64_t(123) << 32) | closed | (uint64_t(256) << 8) |
@@ -360,4 +359,118 @@ TEST(rx_layout_capture, cancelled_closed_slots_can_be_registered_again)
         EXPECT_EQ(phase::free, state(s.control.load()));
         EXPECT_TRUE(register_slot(s, 8));
     }
+}
+
+TEST(rx_capture_gate, timer_activates_each_request_generation)
+{
+    slot s;
+    ASSERT_TRUE(register_slot(s, 7));
+    std::atomic<uint64_t> gate {0};
+    gate_registry registry;
+    ASSERT_TRUE(registry.add(&s, gate));
+    ASSERT_TRUE(arm(s, s.control.load(), 1));
+    EXPECT_EQ(0U, gate.load());
+    registry.refresh();
+    const auto first = (begin(s) & generation_mask) | recording_bit;
+    EXPECT_EQ(first, gate.load());
+    cancel(s);
+    ASSERT_TRUE(arm(s, s.control.load(), 2));
+    registry.refresh();
+    EXPECT_EQ((begin(s) & generation_mask) | recording_bit, gate.load());
+    EXPECT_NE(first, gate.load());
+    cancel(s);
+    registry.refresh();
+    EXPECT_EQ(0U, gate.load());
+    registry.remove(gate);
+}
+
+TEST(rx_capture_gate, old_completion_cannot_clear_a_new_activation)
+{
+    slot s;
+    ASSERT_TRUE(register_slot(s, 7));
+    std::atomic<uint64_t> gate {0};
+    gate_registry registry;
+    ASSERT_TRUE(registry.add(&s, gate));
+    ASSERT_TRUE(arm(s, s.control.load(), 1));
+    registry.refresh();
+    const auto old = gate.load();
+    cancel(s);
+    ASSERT_TRUE(arm(s, s.control.load(), 1));
+    registry.refresh();
+    const auto fresh = gate.load();
+    clear_gate(gate, old);
+    EXPECT_EQ(fresh, gate.load());
+    EXPECT_NE(old, fresh);
+    registry.remove(gate);
+}
+
+TEST(rx_capture_gate, removal_pins_gate_lifetime_against_timer_refresh)
+{
+    slot s;
+    ASSERT_TRUE(register_slot(s, 7));
+    ASSERT_TRUE(arm(s, s.control.load(), 1));
+    gate_registry registry;
+    std::atomic<bool> running {true};
+    std::thread timer([&] {
+        while (running.load()) {
+            registry.refresh();
+        }
+    });
+    bool mapped = true;
+    for (unsigned i = 0; i < 500; ++i) {
+        void *memory =
+            mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED) {
+            mapped = false;
+            break;
+        }
+        auto *gate = new (memory) std::atomic<uint64_t> {0};
+        if (!registry.add(&s, *gate)) {
+            mapped = false;
+        }
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!gate->load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        EXPECT_EQ(request_tag(begin(s)), gate->load(std::memory_order_acquire));
+        registry.remove(*gate);
+        EXPECT_EQ(0U, gate->load());
+        EXPECT_EQ(0, munmap(memory, 4096));
+        cancel(s);
+        EXPECT_TRUE(arm(s, s.control.load(), 1));
+        // The shared request now has a different generation. If remove()
+        // left the old registration in the table, refresh() would attempt to
+        // write the new tag to the gate address that was just unmapped.
+        registry.refresh();
+    }
+    running.store(false);
+    timer.join();
+    EXPECT_TRUE(mapped);
+    registry.refresh();
+}
+
+TEST(rx_capture_gate, registry_is_bounded_by_unique_ring_slots)
+{
+    const size_t bytes = sizeof(slot) * (max_rings + 1);
+    void *memory = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(MAP_FAILED, memory);
+    auto *slots = static_cast<slot *>(memory);
+    for (unsigned i = 0; i <= max_rings; ++i) {
+        new (slots + i) slot;
+    }
+    std::array<std::atomic<uint64_t>, max_rings + 1> gates {};
+    gate_registry registry;
+    for (unsigned i = 0; i <= max_rings; ++i) {
+        gates[i].store(0);
+        ASSERT_TRUE(register_slot(slots[i], 7));
+        EXPECT_EQ(i < max_rings, registry.add(&slots[i], gates[i]));
+    }
+    EXPECT_FALSE(registry.add(&slots[0], gates[max_rings]));
+    registry.remove(gates[0]);
+    EXPECT_TRUE(registry.add(&slots[max_rings], gates[max_rings]));
+    for (auto &gate : gates) {
+        registry.remove(gate);
+    }
+    EXPECT_EQ(0, munmap(memory, bytes));
 }

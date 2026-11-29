@@ -5,7 +5,8 @@ libstats_la_LDFLAGS = -static
 libstats_la_SOURCES = \
 	stats_printer.cpp \
 	stats_publisher.cpp \
-	stats_data_reader.h
+	stats_data_reader.h \
+	rx_capture_gate.h
 
 bin_PROGRAMS = xlio_stats
 xlio_stats_LDADD= -lrt \

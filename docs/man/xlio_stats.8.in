@@ -72,6 +72,7 @@ RX analysis (--rx-analysis, optionally -C/--csv_file PATH):
   --rx-samples N: up to N packet completions per ring per batch (1..256).
   Excluded packets count toward N. An LRO aggregate is one completion.
   Capture runs only on request; closing a ring publishes its partial batch.
+  Recording activation follows the publisher timer (10 ms, subject to scheduling).
   Each session starts fresh and cancels outstanding requests when it exits.
   Requests left by a killed viewer are reclaimed by the publisher timer.
   Controls and headers use xliostat-rx.<pid>, created with owner-only access (0600).
@@ -232,7 +233,7 @@ Capture cannot be combined with view, details, socket-filter, logging, reset or
 dump options. The interval must be at least one second; -c counts display updates
 (zero means unlimited).
 .PP
-Capture adds a state check to each successful packet completion while inactive.
+Capture checks a local gate beside hot CQ state on each successful completion.
 Each session discards unfinished or unread batches from previous sessions and
 starts with its requested sample count. Normal exit cancels pending requests;
 after SIGKILL, the publisher timer reclaims them on its next scheduled check.

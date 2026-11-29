@@ -73,12 +73,6 @@ struct alignas(64) slot {
     receive_context context {};
     std::array<record, capacity> records {};
 };
-// Select once at CQ construction; the per-packet guard never tests a null slot.
-inline const std::atomic<uint64_t> *recording_control(const slot *s)
-{
-    static const std::atomic<uint64_t> inactive {uint64_t(phase::idle)};
-    return s ? &s->control : &inactive;
-}
 struct batch {
     uint64_t ring_id = 0, generation = 0, sequence = 0;
     uint32_t if_index = 0;
@@ -92,6 +86,17 @@ static_assert(__atomic_always_lock_free(sizeof(uint64_t), nullptr),
               "Lock-free shared control required");
 static_assert(__atomic_always_lock_free(sizeof(uint32_t), nullptr),
               "Lock-free shared counters required");
+
+inline uint64_t request_tag(uint64_t token)
+{
+    return state(token) == phase::recording ? (token & generation_mask) | recording_bit : 0;
+}
+inline void clear_gate(std::atomic<uint64_t> &gate, uint64_t tag)
+{
+    if (tag) {
+        gate.compare_exchange_strong(tag, 0, std::memory_order_relaxed);
+    }
+}
 
 inline bool register_slot(slot &s, uint32_t if_index)
 {
@@ -136,12 +141,12 @@ inline uint64_t begin(slot &s)
 }
 
 // token must be the fresh nonzero value returned by begin() for this completion.
-inline void publish_attempt(slot &s, uint64_t token, const record *sample)
+inline bool publish_attempt(slot &s, uint64_t token, const record *sample)
 {
     const auto requested = target(token), left = remaining(token);
     if (!sample || state(token) != phase::recording || !left || left > requested ||
         requested > capacity) {
-        return;
+        return false;
     }
     if (left == requested) {
         ++s.sequence;
@@ -151,8 +156,9 @@ inline void publish_attempt(slot &s, uint64_t token, const record *sample)
     if (left == 1) {
         next = with_state(next, phase::ready);
     }
-    s.control.compare_exchange_strong(token, next, std::memory_order_release,
-                                      std::memory_order_relaxed);
+    return s.control.compare_exchange_strong(token, next, std::memory_order_release,
+                                             std::memory_order_relaxed) &&
+        left > 1;
 }
 
 // Requires the exclusive capture file lock, just like the other reader operations.
@@ -259,5 +265,7 @@ inline bool valid_region(const region &r)
         r.slot_count == max_rings && r.samples_per_slot == capacity;
 }
 slot *register_ring(uint32_t if_index);
+void register_gate(slot *source, std::atomic<uint64_t> &gate);
+void unregister_gate(std::atomic<uint64_t> &gate);
 } // namespace xlio_rx_layout
 #endif

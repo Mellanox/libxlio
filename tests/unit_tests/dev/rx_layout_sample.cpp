@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 #include "dev/rx_layout_sample.h"
+#include "stats/rx_capture_gate.h"
+#include <thread>
+#include <chrono>
 #include "stats/rx_layout_summary.h"
 #include <linux/if_ether.h>
 #include <array>
@@ -120,7 +123,8 @@ TEST(rx_layout_sample, actual_payload_address_is_measured)
     EXPECT_EQ(0U, r.payload_mod64);
     slot s;
     ASSERT_TRUE(register_slot(s, 1));
-    capture_sample(&s, nullptr, 0, false, nullptr, receive_context {});
+    std::atomic<uint64_t> gate {0};
+    capture_sample(&s, gate, nullptr, 0, false, nullptr, receive_context {});
     EXPECT_EQ(phase::idle, state(s.control.load()));
     EXPECT_EQ(0U, captured(s.control.load()));
 }
@@ -175,4 +179,77 @@ TEST(rx_layout_sample, aggregate_payload_uses_completion_length_before_header_re
     ASSERT_TRUE(parse_sample(frame.data(), 17974, true, 2, r));
     EXPECT_EQ(17920U, r.payload_bytes);
     EXPECT_EQ(9000U, read_be16(frame.data() + 16));
+}
+
+TEST(rx_layout_sample, local_gate_records_only_the_activated_generation)
+{
+    slot s;
+    ASSERT_TRUE(register_slot(s, 7));
+    ASSERT_TRUE(arm(s, s.control.load(), 2));
+    std::atomic<uint64_t> gate {0};
+    uint8_t frame[64] {};
+    capture_sample(&s, gate, frame, sizeof(frame), false, nullptr, receive_context {});
+    EXPECT_EQ(0U, captured(s.control.load()));
+    const auto old = request_tag(begin(s));
+    gate.store(old);
+    cancel(s);
+    ASSERT_TRUE(arm(s, s.control.load(), 2));
+    capture_sample(&s, gate, frame, sizeof(frame), false, nullptr, receive_context {});
+    EXPECT_EQ(0U, captured(s.control.load()));
+    EXPECT_EQ(0U, gate.load());
+    gate.store(request_tag(begin(s)));
+    capture_sample(&s, gate, frame, sizeof(frame), false, nullptr, receive_context {});
+    EXPECT_EQ(1U, captured(s.control.load()));
+    EXPECT_TRUE(recording_requested(gate));
+    capture_sample(&s, gate, frame, sizeof(frame), false, nullptr, receive_context {});
+    EXPECT_EQ(phase::ready, state(s.control.load()));
+    EXPECT_EQ(0U, gate.load());
+}
+
+TEST(rx_layout_sample, each_cq_gate_observes_a_shared_batch_completion)
+{
+    slot s;
+    ASSERT_TRUE(register_slot(s, 7));
+    ASSERT_TRUE(arm(s, s.control.load(), 1));
+    const auto tag = request_tag(begin(s));
+    std::atomic<uint64_t> first {tag}, second {tag};
+    capture_sample(&s, first, nullptr, 0, false, nullptr, receive_context {});
+    EXPECT_EQ(0U, first.load());
+    EXPECT_EQ(tag, second.load());
+    capture_sample(&s, second, nullptr, 0, false, nullptr, receive_context {});
+    EXPECT_EQ(0U, second.load());
+    EXPECT_EQ(1U, captured(s.control.load()));
+}
+
+TEST(rx_layout_sample, timer_publication_and_rx_completion_keep_requests_live)
+{
+    slot s;
+    ASSERT_TRUE(register_slot(s, 7));
+    std::atomic<uint64_t> gate {0};
+    gate_registry registry;
+    ASSERT_TRUE(registry.add(&s, gate));
+    std::atomic<bool> running {true};
+    std::thread rx([&] {
+        while (running.load()) {
+            if (recording_requested(gate)) {
+                capture_sample(&s, gate, nullptr, 0, false, nullptr, receive_context {});
+            }
+        }
+    });
+    bool valid = true;
+    batch b;
+    for (unsigned i = 0; i < 1000 && valid; ++i) {
+        valid = arm(s, s.control.load(), 1);
+        registry.refresh();
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (state(s.control.load()) != phase::ready &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        valid = valid && reader_copy(s, b) && b.count == 1 && b.sequence == i + 1;
+    }
+    running.store(false);
+    rx.join();
+    EXPECT_TRUE(valid);
+    registry.remove(gate);
 }

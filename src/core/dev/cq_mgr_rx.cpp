@@ -45,8 +45,7 @@
 
 cq_mgr_rx::cq_mgr_rx(ring_simple *p_ring, ib_ctx_handler *p_ib_ctx_handler, int cq_size,
                      struct ibv_comp_channel *p_comp_event_channel)
-    : m_rx_capture_control(xlio_rx_layout::recording_control(p_ring->get_rx_layout_capture()))
-    , m_p_ring(p_ring)
+    : m_p_ring(p_ring)
     , m_n_sysvar_cq_poll_batch_max(safe_mce_sys().cq_poll_batch_max)
     , m_n_sysvar_progress_engine_wce_max(safe_mce_sys().progress_engine_wce_max)
     , m_p_cq_stat(&m_cq_stat_static) // use local copy of stats by default
@@ -89,11 +88,17 @@ cq_mgr_rx::cq_mgr_rx(ring_simple *p_ring, ib_ctx_handler *p_ib_ctx_handler, int 
     memset(&m_mlx5_cq, 0, sizeof(m_mlx5_cq));
 }
 
+void cq_mgr_rx::register_rx_capture()
+{
+    xlio_rx_layout::register_gate(m_p_ring->get_rx_layout_capture(), m_rx_capture_gate);
+}
+
 void cq_mgr_rx::record_rx_sample(const mem_buf_desc_t *buffer, bool striding,
                                  const xlio_mlx5_cqe *cqe)
 {
-    xlio_rx_layout::capture_sample(m_p_ring->get_rx_layout_capture(), buffer->p_buffer,
-                                   buffer->sz_data, striding, cqe, m_rx_analysis_context);
+    xlio_rx_layout::capture_sample(m_p_ring->get_rx_layout_capture(), m_rx_capture_gate,
+                                   buffer->p_buffer, buffer->sz_data, striding, cqe,
+                                   m_rx_analysis_context);
 }
 
 void cq_mgr_rx::configure(int cq_size)
@@ -144,6 +149,12 @@ void cq_mgr_rx::configure(int cq_size)
 
 cq_mgr_rx::~cq_mgr_rx()
 {
+    // Remove this gate from the timer registry before the CQ object is
+    // destroyed. If the timer is using the gate, unregister_gate() waits for
+    // that timer operation to finish. After this call returns, the timer can
+    // no longer access the gate address. The timer does not take a ring lock,
+    // so waiting for the registry lock here does not reverse the lock order.
+    xlio_rx_layout::unregister_gate(m_rx_capture_gate);
     cq_logdbg("Destroying Rx CQ");
 
     if (m_rx_queue.size() + m_rx_pool.size()) {

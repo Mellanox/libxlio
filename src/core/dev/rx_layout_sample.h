@@ -133,14 +133,20 @@ inline record collect_headers(const uint8_t *frame, size_t bytes, bool striding,
     r.tcp_len += copy(r.tcp + 20, tcp_start + 20, tcp_bytes - 20);
     return r;
 }
-inline void capture_sample(slot *s, const uint8_t *frame, size_t bytes, bool striding,
-                           const void *cqe, const receive_context &context)
+inline void capture_sample(slot *s, std::atomic<uint64_t> &gate, const uint8_t *frame, size_t bytes,
+                           bool striding, const void *cqe, const receive_context &context)
 {
-    if (!s) {
+    // The timer writes the request tag with release ordering. Read that tag
+    // with acquire ordering here, before reading the shared request. This
+    // prevents RX from seeing the new tag together with an older shared state.
+    // The per-packet check outside this function still uses a relaxed load.
+    const auto tag = gate.load(std::memory_order_acquire);
+    if (!tag) {
         return;
     }
-    auto token = begin(*s);
-    if (!token) {
+    const auto token = s ? begin(*s) : 0;
+    if (!token || request_tag(token) != tag) {
+        clear_gate(gate, tag);
         return;
     }
     struct timespec now {};
@@ -152,7 +158,9 @@ inline void capture_sample(slot *s, const uint8_t *frame, size_t bytes, bool str
     if (!captured(token)) {
         s->context = context;
     }
-    publish_attempt(*s, token, &sample);
+    if (!publish_attempt(*s, token, &sample)) {
+        clear_gate(gate, tag);
+    }
 }
 } // namespace xlio_rx_layout
 #endif
