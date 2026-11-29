@@ -171,6 +171,7 @@ void stats_data_reader::handle_timer_expired(void *ctx)
     NOT_IN_USE(ctx);
 
     reap_abandoned_rx_capture();
+    m_capture_gates.refresh();
     if (!should_write()) {
         return;
     }
@@ -406,7 +407,17 @@ void xlio_shmem_stats_close()
     g_sh_mem = NULL;
     g_p_vlogger_level = NULL;
     g_p_vlogger_details = NULL;
-    delete g_p_stats_data_reader;
+    // After fork(), the child does not reuse the parent's statistics reader.
+    // A parent thread may have held a reader lock when fork() copied the
+    // process memory. That thread does not exist in the child and cannot
+    // release the child's copy of the lock.
+    // Do not destroy the inherited reader or its locks in the child. Clear the
+    // pointer below so that child initialization can create a new reader. The
+    // inherited bookkeeping remains in the child's memory until process exit.
+    // Normal shutdown in the parent still deletes its reader.
+    if (!g_is_forked_child) {
+        delete g_p_stats_data_reader;
+    }
     g_p_stats_data_reader = NULL;
 }
 
@@ -911,4 +922,20 @@ xlio_rx_layout::slot *xlio_rx_layout::register_ring(uint32_t if_index)
     }
     g_rx_layout_region->registration_failures.fetch_add(1, std::memory_order_relaxed);
     return nullptr;
+}
+
+void xlio_rx_layout::register_gate(slot *source, std::atomic<uint64_t> &gate)
+{
+    if (source) {
+        if (!g_p_stats_data_reader->register_rx_capture_gate(source, gate)) {
+            vlog_printf(VLOG_ERROR, "Cannot bind RX capture gate to its ring slot\n");
+        }
+    }
+}
+
+void xlio_rx_layout::unregister_gate(std::atomic<uint64_t> &gate)
+{
+    if (g_p_stats_data_reader) {
+        g_p_stats_data_reader->unregister_rx_capture_gate(gate);
+    }
 }
