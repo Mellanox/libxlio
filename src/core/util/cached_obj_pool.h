@@ -45,7 +45,7 @@ template <typename T>
 cached_obj_pool<T>::cached_obj_pool(const char *pool_name, size_t alloc_batch,
                                     uint32_t &global_obj_pool_size_ref,
                                     uint32_t &global_obj_pool_no_objs_ref)
-    : m_allocator(false)
+    : m_allocator()
     , m_stats {0U, 0U, 0U, global_obj_pool_size_ref, global_obj_pool_no_objs_ref}
     , m_alloc_batch(alloc_batch)
     , m_pool_name(pool_name)
