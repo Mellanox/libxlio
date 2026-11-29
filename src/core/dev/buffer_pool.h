@@ -12,7 +12,7 @@
 #include "utils/lock_wrapper.h"
 #include "util/xlio_stats.h"
 #include "proto/mem_buf_desc.h"
-#include "dev/allocator.h"
+#include "dev/xlio_allocator_heap.h"
 #include "util/xlio_list.h"
 #include "proto/mapping.h"
 #include "proto/mem_desc.h"
@@ -158,10 +158,10 @@ private:
 
     // Fixed for the pool's lifetime: configured TX refill size, or zero for RX.
     const size_t m_batch_size;
-    // Full batches in list order; size changes on fetch/return, vector capacity 
+    // Full batches in list order; size changes on fetch/return, vector capacity
     // changes only on expand. Used only when m_batch_size>0.
     std::vector<buffer_batch> m_batches;
-    // Identifies the list suffix after the last full batch; count is 
+    // Identifies the list suffix after the last full batch; count is
     // m_n_buffers % m_batch_size. Used only when m_batch_size>0.
     buffer_batch m_remainder;
 

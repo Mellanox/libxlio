@@ -7,7 +7,8 @@
 #ifndef _MAPPING_H
 #define _MAPPING_H
 
-#include "dev/allocator.h"
+#include "dev/xlio_registrator.h"
+#include "util/vtypes.h"
 #include "proto/mem_desc.h"
 #include "util/xlio_list.h"
 #include "utils/lock_wrapper.h"
