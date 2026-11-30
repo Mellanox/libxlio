@@ -6,7 +6,6 @@
 
 #include <mutex>
 #include "buffer_pool.h"
-#include "xlio_allocator_hw.h"
 
 #include <stdlib.h>
 
@@ -167,11 +166,13 @@ void buffer_pool::free_tx_lwip_pbuf_custom(struct pbuf *p_buff)
     pool->put_buffers_thread_safe((mem_buf_desc_t *)p_buff);
 }
 
-// Fix the batch size for TX/ZC and initialize the list/index as one consistent pool.
-// RX disables indexing. Initial expansion needs no lock because the object has not
-// been published yet; the zero-copy pool starts empty and expands on first demand.
-buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_func,
-                         free_t free_func)
+// Copy the heap handles and initialize the local counters and free list.
+// TX and zero-copy pools use the configured batch size. RX pools disable indexing.
+// The caller cannot access the pool during construction. Expansion needs no lock.
+// The zero-copy pool starts empty and expands on its first buffer request.
+buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size,
+                         const xlio_allocator_heap &data_allocator,
+                         const xlio_allocator_heap &metadata_allocator)
     : m_lock("buffer_pool")
     , m_buf_size((buf_size + MCE_ALIGNMENT) & (~MCE_ALIGNMENT))
     , m_n_buffers(0)
@@ -179,10 +180,8 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     , m_p_head(nullptr)
     , m_batch_size(type == BUFFER_POOL_TX ? safe_mce_sys().ring_tx_bufs_compensate : 0)
     , m_b_degraded(false)
-    , m_allocator_data(m_buf_size ? xlio_allocator_heap(alloc_func, free_func,
-                                                        &xlio_allocator_hw::heap_operations())
-                                  : xlio_allocator_heap())
-    , m_allocator_metadata()
+    , m_allocator_data(data_allocator)
+    , m_allocator_metadata(metadata_allocator)
 {
     size_t initial_pool_size;
 
@@ -190,7 +189,6 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     memset(m_p_bpool_stat, 0, sizeof(*m_p_bpool_stat));
     m_p_bpool_stat->is_rx = type == BUFFER_POOL_RX;
     m_p_bpool_stat->is_tx = type == BUFFER_POOL_TX;
-    xlio_stats_instance_create_bpool_block(m_p_bpool_stat);
 
     if (type == BUFFER_POOL_RX) {
         m_compensation_level =
@@ -215,10 +213,11 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     print_val_tbl();
 }
 
+// Report outstanding descriptors. The heap registry owns the backing memory.
+// The caller must remove statistics publication before the destructor runs.
 buffer_pool::~buffer_pool()
 {
     __log_info_dbg("count %lu, missing %lu", m_n_buffers, m_n_buffers_created - m_n_buffers);
-    xlio_stats_instance_remove_bpool_block(m_p_bpool_stat);
 }
 
 void buffer_pool::register_memory(ib_ctx_handler *p_ib_ctx_h)

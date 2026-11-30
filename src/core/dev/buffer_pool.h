@@ -61,15 +61,18 @@ inline static void free_lwip_pbuf(struct pbuf *lwip_pbuf)
  * All mutation paths maintain this invariant under m_lock, except construction
  * before the pool is published. Once a fetched chain is detached, the caller owns
  * it exclusively and may initialize its descriptors without m_lock. Return chains
- * may likewise be prepared by their exclusive owner before taking m_lock.a
+ * may likewise be prepared by their exclusive owner before taking m_lock.
  *
  * RX pools use m_batch_size == 0 and retain their unindexed, exact-count list,
  * leaving m_batches and m_remainder unused.
  */
 class buffer_pool {
 public:
-    buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_func = nullptr,
-                free_t free_func = nullptr);
+    // Use the supplied heaps for payload memory and descriptors.
+    // The heap registry must outlive the pool and all borrowed descriptors.
+    // The caller manages statistics publication and removes it before destruction.
+    buffer_pool(buffer_pool_type type, size_t buf_size, const xlio_allocator_heap &data_allocator,
+                const xlio_allocator_heap &metadata_allocator);
     ~buffer_pool();
 
     void register_memory(ib_ctx_handler *p_ib_ctx_h);
@@ -125,7 +128,12 @@ public:
     /** Read-only access to buffer pool stats for reporting. */
     const bpool_stats_t *get_stats() const { return m_p_bpool_stat; }
 
+    // Supply the local counters to the application statistics publisher.
+    bpool_stats_t *get_stats() { return m_p_bpool_stat; }
+
 private:
+    friend class buffer_pool_test;
+
     /**
      * Clean and add one buffer under m_lock (or during unpublished construction).
      * TX/ZC appends to the remainder and indexes it when it reaches B buffers;
