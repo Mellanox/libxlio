@@ -102,6 +102,7 @@ unit_tests_SOURCES = \
 	dev/xlio_heap_test.h \
 	dev/xlio_heap_test.cpp \
 	dev/xlio_allocator_heap_test.cpp \
+	dev/buffer_pool_test.cpp \
 	job_queue/job_queue_test.cpp \
 	proto/mapping_test.cpp \
 	proto/rule_table_test.cpp \
@@ -143,6 +144,7 @@ unit_tests_SOURCES = \
 	$(top_builddir)/src/core/dev/xlio_allocator.cpp \
 	$(top_builddir)/src/core/dev/xlio_heap.cpp \
 	$(top_builddir)/src/core/dev/xlio_allocator_heap.cpp \
+	$(top_builddir)/src/core/dev/buffer_pool.cpp \
 	$(top_builddir)/src/core/util/hugepage_mgr.cpp \
 	$(top_builddir)/src/vlogger/vlogger.cpp
 

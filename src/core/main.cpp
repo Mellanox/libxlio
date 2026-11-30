@@ -36,6 +36,7 @@
 #include "event/poll_group.h"
 #include "event/vlogger_timer_handler.h"
 #include "dev/buffer_pool.h"
+#include "dev/xlio_allocator_hw.h"
 #include "dev/xlio_heap.h"
 #include "dev/ib_ctx_handler_collection.h"
 #include "dev/net_device_table_mgr.h"
@@ -185,21 +186,26 @@ static int free_libxlio_resources()
     g_tcp_seg_pool = nullptr;
 
     if (g_buffer_pool_zc) {
+        // Remove the reader before destruction makes the local counters invalid.
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_zc->get_stats());
         delete g_buffer_pool_zc;
     }
     g_buffer_pool_zc = nullptr;
 
     if (g_buffer_pool_tx) {
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_tx->get_stats());
         delete g_buffer_pool_tx;
     }
     g_buffer_pool_tx = nullptr;
 
     if (g_buffer_pool_rx_stride) {
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_rx_stride->get_stats());
         delete g_buffer_pool_rx_stride;
     }
     g_buffer_pool_rx_stride = nullptr;
 
     if (g_buffer_pool_rx_rwqe) {
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_rx_rwqe->get_stats());
         delete g_buffer_pool_rx_rwqe;
     }
     g_buffer_pool_rx_rwqe = nullptr;
@@ -1197,12 +1203,27 @@ static void do_global_ctors_helper()
         mce_sys_var::safe_instance_non_const().rx_buf_size = 0;
     }
 
-    NEW_CTOR(g_buffer_pool_rx_rwqe,
-             buffer_pool(BUFFER_POOL_RX, calc_rx_wqe_buff_size(),
-                         safe_mce_sys().user_alloc.memalloc, safe_mce_sys().user_alloc.memfree));
+    if (!g_buffer_pool_rx_rwqe) {
+        // Create the registered payload heap before the ordinary metadata heap.
+        // The heap registry owns both heaps after these handles leave scope.
+        xlio_allocator_heap data_allocator(safe_mce_sys().user_alloc.memalloc,
+                                           safe_mce_sys().user_alloc.memfree,
+                                           &xlio_allocator_hw::heap_operations());
+        xlio_allocator_heap metadata_allocator;
+        NEW_CTOR(g_buffer_pool_rx_rwqe,
+                 buffer_pool(BUFFER_POOL_RX, calc_rx_wqe_buff_size(), data_allocator,
+                             metadata_allocator));
+        // Publish only complete pools. A failed constructor must not leave a reader.
+        xlio_stats_instance_create_bpool_block(g_buffer_pool_rx_rwqe->get_stats());
+    }
 
     if (safe_mce_sys().enable_striding_rq) {
-        NEW_CTOR(g_buffer_pool_rx_stride, buffer_pool(BUFFER_POOL_RX, 0));
+        if (!g_buffer_pool_rx_stride) {
+            xlio_allocator_heap metadata_allocator;
+            NEW_CTOR(g_buffer_pool_rx_stride,
+                     buffer_pool(BUFFER_POOL_RX, 0, metadata_allocator, metadata_allocator));
+            xlio_stats_instance_create_bpool_block(g_buffer_pool_rx_stride->get_stats());
+        }
         g_buffer_pool_rx_ptr = g_buffer_pool_rx_stride;
     } else {
         g_buffer_pool_rx_ptr = g_buffer_pool_rx_rwqe;
@@ -1212,15 +1233,28 @@ static void do_global_ctors_helper()
         get_lwip_tcp_mss(g_p_net_device_table_mgr->get_max_mtu(), safe_mce_sys().lwip_mss)) {
         mce_sys_var::safe_instance_non_const().tx_buf_size = 0;
     }
-    NEW_CTOR(g_buffer_pool_tx,
-             buffer_pool(BUFFER_POOL_TX,
-                         TX_BUF_SIZE(safe_mce_sys().tx_buf_size
-                                         ? safe_mce_sys().tx_buf_size
-                                         : get_lwip_tcp_mss(g_p_net_device_table_mgr->get_max_mtu(),
-                                                            safe_mce_sys().lwip_mss)),
-                         safe_mce_sys().user_alloc.memalloc, safe_mce_sys().user_alloc.memfree));
+    if (!g_buffer_pool_tx) {
+        xlio_allocator_heap data_allocator(safe_mce_sys().user_alloc.memalloc,
+                                           safe_mce_sys().user_alloc.memfree,
+                                           &xlio_allocator_hw::heap_operations());
+        xlio_allocator_heap metadata_allocator;
+        NEW_CTOR(
+            g_buffer_pool_tx,
+            buffer_pool(BUFFER_POOL_TX,
+                        TX_BUF_SIZE(safe_mce_sys().tx_buf_size
+                                        ? safe_mce_sys().tx_buf_size
+                                        : get_lwip_tcp_mss(g_p_net_device_table_mgr->get_max_mtu(),
+                                                           safe_mce_sys().lwip_mss)),
+                        data_allocator, metadata_allocator));
+        xlio_stats_instance_create_bpool_block(g_buffer_pool_tx->get_stats());
+    }
 
-    NEW_CTOR(g_buffer_pool_zc, buffer_pool(BUFFER_POOL_TX, 0));
+    if (!g_buffer_pool_zc) {
+        xlio_allocator_heap metadata_allocator;
+        NEW_CTOR(g_buffer_pool_zc,
+                 buffer_pool(BUFFER_POOL_TX, 0, metadata_allocator, metadata_allocator));
+        xlio_stats_instance_create_bpool_block(g_buffer_pool_zc->get_stats());
+    }
 
     NEW_CTOR(g_tcp_seg_pool,
              tcp_seg_pool("TCP segments", safe_mce_sys().tx_segs_pool_batch_tcp,
