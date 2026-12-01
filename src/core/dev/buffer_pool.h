@@ -92,6 +92,7 @@ public:
      * @return False if the entire refill cannot be satisfied, else True.
      * Failure leaves pDeque unchanged. A TX refill requires complete batches even
      * when the remainder could otherwise satisfy a smaller, unrounded request.
+     * A TX refill fails if its rounded count exceeds UINT32_MAX.
      * The caller must exclusively own pDeque throughout this operation.
      */
     bool get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owner, size_t count,
