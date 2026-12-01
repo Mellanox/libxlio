@@ -104,6 +104,8 @@ config_mapping = {
     "performance.rings.tx.max_on_device_memory": "XLIO_RING_DEV_MEM_TX",
     "performance.rings.tx.migration_ratio": "XLIO_RING_MIGRATION_RATIO_TX",
     "performance.rings.tx.ring_elements_count": "XLIO_TX_WRE",
+    "performance.rings.tx.ring_tx_bufs_compensate": "XLIO_RING_TX_BUFS_COMPENSATE",
+    "performance.rings.tx.ring_tx_bufs_reuse_factor": "XLIO_RING_TX_BUFS_REUSE_FACTOR",
     "performance.rings.tx.tcp_buffer_batch": "XLIO_TX_BUFS_BATCH_TCP",
     "performance.rings.tx.udp_buffer_batch": "TX_BUFS_BATCH_UDP",
     "performance.steering_rules.disable_flowtag": "XLIO_DISABLE_FLOW_TAG",

@@ -8,7 +8,7 @@
 #include "config.h"
 #endif
 
-#include "main.h"
+#include "core/util/sys_vars.h"
 
 #include <algorithm>
 #include <execinfo.h>
@@ -30,7 +30,6 @@
 #include "core/event/vlogger_timer_handler.h"
 #include "core/proto/ip_frag.h"
 #include "core/proto/xlio_lwip.h"
-#include "core/util/hugepage_mgr.h"
 #include "core/util/utils.h"
 #include "core/util/xlio_stats.h"
 #include "utils/rdtsc.h"
@@ -722,33 +721,6 @@ void mce_sys_var::legacy_read_strq_stride_size_bytes()
     strq_stride_size_bytes = static_cast<uint32_t>(stirde_size_bytes);
 }
 
-void mce_sys_var::update_multi_process_params()
-{
-#if defined(DEFINED_NGINX)
-    bool is_nginx = app.type == APP_NGINX;
-    bool is_nginx_master = is_nginx && (!g_p_app || g_p_app->get_worker_id() == -1);
-    if (is_nginx) {
-        // Memory limit is per application, so distribute it across processes.
-        memory_limit /= std::max<size_t>(app.workers_num, 1U);
-        if (is_nginx_master) {
-            // We don't want to waste memory on the master process which doesn't
-            // handle traffic. Set parameters to preallocate minimum resources.
-            mem_alloc_type = option_alloc_type::ANON;
-            memory_limit = 12LU * 1024 * 1024;
-            heap_metadata_block = 2LU * 1024 * 1024;
-            tx_bufs_batch_tcp = 1;
-            tx_segs_batch_tcp = 1;
-            tx_segs_pool_batch_tcp = 256;
-            rx_num_wr = 1;
-            strq_strides_compensation_level = 32;
-            strq_stride_num_per_rwqe = STRQ_MIN_STRIDES_NUM;
-            tx_buf_size = 0;
-            rx_buf_size = 0;
-        }
-    }
-#endif /* DEFINED_NGINX */
-}
-
 void mce_sys_var::get_env_params()
 {
     char *env_ptr;
@@ -792,6 +764,8 @@ void mce_sys_var::get_env_params()
     tx_prefetch_bytes = MCE_DEFAULT_TX_PREFETCH_BYTES;
     tx_bufs_batch_udp = MCE_DEFAULT_TX_BUFS_BATCH_UDP;
     tx_bufs_batch_tcp = MCE_DEFAULT_TX_BUFS_BATCH_TCP;
+    ring_tx_bufs_compensate = MCE_DEFAULT_RING_TX_BUFS_COMPENSATE;
+    ring_tx_bufs_reuse_factor = MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR;
     tx_segs_batch_tcp = MCE_DEFAULT_TX_SEGS_BATCH_TCP;
     tx_segs_ring_batch_tcp = MCE_DEFAULT_TX_SEGS_RING_BATCH_TCP;
     tx_segs_pool_batch_tcp = MCE_DEFAULT_TX_SEGS_POOL_BATCH_TCP;
@@ -1228,6 +1202,35 @@ void mce_sys_var::get_env_params()
 
     if ((env_ptr = getenv(SYS_VAR_TX_BUFS_BATCH_TCP))) {
         tx_bufs_batch_tcp = (uint32_t)std::max<int32_t>(atoi(env_ptr), 1);
+    }
+
+    if ((env_ptr = getenv(SYS_VAR_RING_TX_BUFS_COMPENSATE))) {
+        uint32_t value;
+        if (string_utils::parse_uint32_decimal(env_ptr, value) && value > 0U &&
+            value <= MCE_MAX_RING_TX_BUFS_COMPENSATE) {
+            ring_tx_bufs_compensate = value;
+        } else {
+            vlog_printf(VLOG_WARNING,
+                        "%s=%s must be an unsigned decimal integer in [1, %u]. "
+                        "Using default [%u].\n",
+                        SYS_VAR_RING_TX_BUFS_COMPENSATE, env_ptr, MCE_MAX_RING_TX_BUFS_COMPENSATE,
+                        MCE_DEFAULT_RING_TX_BUFS_COMPENSATE);
+            ring_tx_bufs_compensate = MCE_DEFAULT_RING_TX_BUFS_COMPENSATE;
+        }
+    }
+
+    if ((env_ptr = getenv(SYS_VAR_RING_TX_BUFS_REUSE_FACTOR))) {
+        uint32_t value;
+        if (string_utils::parse_uint32_decimal(env_ptr, value) && value > 0U) {
+            ring_tx_bufs_reuse_factor = value;
+        } else {
+            vlog_printf(VLOG_WARNING,
+                        "%s=%s must be an unsigned decimal integer in [1, %u]. "
+                        "Using default [%u].\n",
+                        SYS_VAR_RING_TX_BUFS_REUSE_FACTOR, env_ptr, UINT32_MAX,
+                        MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR);
+            ring_tx_bufs_reuse_factor = MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR;
+        }
     }
 
     if ((env_ptr = getenv(SYS_VAR_TX_SEGS_BATCH_TCP))) {
@@ -1971,49 +1974,6 @@ void mce_sys_var::fixup_params()
 {
     if (is_threads_mode()) {
         progress_engine_interval_msec = 0;
-    }
-}
-
-void set_env_params()
-{
-    // Need to call setenv() only after getenv() is done, because /bin/sh has
-    // a custom setenv() which overrides original environment.
-
-    /*
-     * MLX5_DEVICE_FATAL_CLEANUP/RDMAV_ALLOW_DISASSOC_DESTROY
-     * tells ibv_destroy functions we want to get success errno value
-     * in case of calling them when the device was removed.
-     * It helps to destroy resources in DEVICE_FATAL state
-     */
-    setenv("MLX5_DEVICE_FATAL_CLEANUP", "1", 1);
-    setenv("RDMAV_ALLOW_DISASSOC_DESTROY", "1", 1);
-
-    const char *ibv_alloc_type = "PREFER_CONTIG";
-
-    switch (safe_mce_sys().mem_alloc_type) {
-    case option_alloc_type::ANON:
-        ibv_alloc_type = "ANON";
-        break;
-    case option_alloc_type::HUGE:
-        setenv("RDMAV_HUGEPAGES_SAFE", "1", 0);
-        // Don't request hugepages from rdma-core in case of giant default hugepage
-        // size, otherwise, we will waste a lot of memory. Consider 32MB hugepages
-        // as acceptable.
-        if (g_hugepage_mgr.get_default_hugepage() <= 32U * 1024U * 1024U) {
-            ibv_alloc_type = "ALL";
-        }
-        break;
-    default:
-        // Use default allocation type.
-        break;
-    }
-
-    // Don't override user defined values.
-    if (!getenv("MLX_QP_ALLOC_TYPE")) {
-        setenv("MLX_QP_ALLOC_TYPE", ibv_alloc_type, 0);
-    }
-    if (!getenv("MLX_CQ_ALLOC_TYPE")) {
-        setenv("MLX_CQ_ALLOC_TYPE", ibv_alloc_type, 0);
     }
 }
 

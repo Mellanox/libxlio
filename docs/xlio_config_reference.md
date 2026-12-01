@@ -1,6 +1,6 @@
 # XLIO Configuration Reference
 
-This file documents all 124 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
+This file documents all 126 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
 
 > **Auto-generated** from the JSON schema by `generate_docs.py`. Do not edit manually.
 
@@ -123,6 +123,8 @@ This file documents all 124 XLIO runtime configuration parameters with their typ
   - [`performance.rings.tx.max_on_device_memory`](#performanceringstxmax_on_device_memory) — Max TX memory on device (KB)
   - [`performance.rings.tx.migration_ratio`](#performanceringstxmigration_ratio) — TX ring migration ratio
   - [`performance.rings.tx.ring_elements_count`](#performanceringstxring_elements_count) — TX Send Queue depth (WREs per ring)
+  - [`performance.rings.tx.ring_tx_bufs_compensate`](#performanceringstxring_tx_bufs_compensate) — Ring TX buffer refill batch
+  - [`performance.rings.tx.ring_tx_bufs_reuse_factor`](#performanceringstxring_tx_bufs_reuse_factor) — Ring TX buffer reuse factor
   - [`performance.rings.tx.tcp_buffer_batch`](#performanceringstxtcp_buffer_batch) — TCP buffer batch size
   - [`performance.rings.tx.udp_buffer_batch`](#performanceringstxudp_buffer_batch) — TX buffer batch size
   - [`performance.steering_rules.disable_flowtag`](#performancesteering_rulesdisable_flowtag) — Disable hardware flow tag
@@ -3518,6 +3520,38 @@ requests, and raised to at least
 [`completion_batch_size`](#performanceringstxcompletion_batch_size) × 2.
 
 **Default:** `32768`
+
+### `performance.rings.tx.ring_tx_bufs_compensate`
+
+> **Type:** integer (range: 1 to 2147483647)
+>
+> **Maps to:** `XLIO_RING_TX_BUFS_COMPENSATE`
+
+Batch size for fetching buffers from a global pool into a ring cache. Applies independently to copied TX buffers and zero-copy descriptors.
+
+When a cache cannot satisfy a request for X buffers, the ring fetches max(this value, X) additional buffers, rounded up to a multiple of this value. The full request is used, not just the shortage. This value also controls the initial copied-TX cache population and the minimum ring-owned count for returning buffers (twice this value).
+
+Returns to the global pool require more than half of the ring-owned buffers to be free and the [`ring_tx_bufs_reuse_factor`](#performanceringstxring_tx_bufs_reuse_factor) condition to pass. Each return transfers half of the free buffers.
+
+Larger batches can reduce global-pool access frequency but retain more buffers per ring.
+
+**Default:** `256`
+
+### `performance.rings.tx.ring_tx_bufs_reuse_factor`
+
+> **Type:** integer (range: 1 to 4294967295)
+>
+> **Maps to:** `XLIO_RING_TX_BUFS_REUSE_FACTOR`
+
+Minimum reuse factor required before a ring cache can return buffers to its global pool.
+
+Each ring independently counts the buffers successfully allocated from its copied-TX and zero-copy caches (AC). For each cache, return_count is half of its currently free buffers, rounded down. A return requires AC / factor >= return_count, where factor is this value. The AC counter starts at zero and resets when that cache returns buffers to its global pool. Fetching buffers and freeing buffers into the ring cache do not reset it.
+
+With the default factor 100 and return_count=256, the ratio condition first permits a return at AC=25600.
+
+Higher values require more local allocations per buffer returned, delaying return of buffers to the global pool. See [`ring_tx_bufs_compensate`](#performanceringstxring_tx_bufs_compensate) for refill sizing and the ownership threshold.
+
+**Default:** `100`
 
 ### `performance.rings.tx.tcp_buffer_batch`
 

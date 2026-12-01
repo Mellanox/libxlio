@@ -97,6 +97,12 @@ unit_tests_SOURCES = \
 	config/json_descriptor_provider.cpp \
 	config/parameter_descriptor.cpp \
 	config/schema_analyzer.cpp \
+	config/sys_vars.cpp \
+	dev/xlio_allocator_test.cpp \
+	dev/xlio_heap_test.h \
+	dev/xlio_heap_test.cpp \
+	dev/xlio_allocator_heap_test.cpp \
+	dev/buffer_pool_test.cpp \
 	job_queue/job_queue_test.cpp \
 	proto/mapping_test.cpp \
 	proto/rule_table_test.cpp \
@@ -130,7 +136,17 @@ unit_tests_SOURCES = \
 	$(top_builddir)/src/core/config/config_strings.cpp \
 	$(top_builddir)/src/core/config/json_object_handle.cpp \
 	$(top_builddir)/src/core/config/json_utils.cpp \
-	$(top_builddir)/src/core/config/string_utils.cpp
+	$(top_builddir)/src/core/config/string_utils.cpp \
+	$(top_builddir)/src/core/config/runtime_registry.cpp \
+	$(top_builddir)/src/core/util/sys_vars.cpp \
+	$(top_builddir)/src/core/util/sys_vars_configurator.cpp \
+	$(top_builddir)/src/core/util/file_utils.cpp \
+	$(top_builddir)/src/core/dev/xlio_allocator.cpp \
+	$(top_builddir)/src/core/dev/xlio_heap.cpp \
+	$(top_builddir)/src/core/dev/xlio_allocator_heap.cpp \
+	$(top_builddir)/src/core/dev/buffer_pool.cpp \
+	$(top_builddir)/src/core/util/hugepage_mgr.cpp \
+	$(top_builddir)/src/vlogger/vlogger.cpp
 
 
 unit_tests_DEPENDENCIES = \

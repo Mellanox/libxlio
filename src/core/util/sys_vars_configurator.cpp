@@ -72,6 +72,10 @@ const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_TX_BUFS_BATCH_UDP {
     "performance.rings.tx.udp_buffer_batch"};
 const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_TX_BUFS_BATCH_TCP {
     "performance.rings.tx.tcp_buffer_batch"};
+const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_RING_TX_BUFS_COMPENSATE {
+    "performance.rings.tx.ring_tx_bufs_compensate"};
+const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_RING_TX_BUFS_REUSE_FACTOR {
+    "performance.rings.tx.ring_tx_bufs_reuse_factor"};
 const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_TX_SEGS_BATCH_TCP {
     "performance.buffers.tcp_segments.socket_batch_size"};
 
@@ -446,6 +450,10 @@ void sys_var_configurator::initialize_base_variables()
                                                       CONFIG_VAR_TX_BUFS_BATCH_UDP);
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.tx_bufs_batch_tcp,
                                                       CONFIG_VAR_TX_BUFS_BATCH_TCP);
+    m_runtime_registry.register_and_set_default_value(&m_sys_vars.ring_tx_bufs_compensate,
+                                                      CONFIG_VAR_RING_TX_BUFS_COMPENSATE);
+    m_runtime_registry.register_and_set_default_value(&m_sys_vars.ring_tx_bufs_reuse_factor,
+                                                      CONFIG_VAR_RING_TX_BUFS_REUSE_FACTOR);
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.tx_segs_batch_tcp,
                                                       CONFIG_VAR_TX_SEGS_BATCH_TCP);
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.tx_segs_ring_batch_tcp,

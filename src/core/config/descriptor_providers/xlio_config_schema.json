@@ -788,6 +788,22 @@
                                     "title": "Max TX inline size",
                                     "description": "Maps to XLIO_TX_MAX_INLINE environment variable.\nMaximum packet size (bytes) copied directly into the Work Queue\nEntry instead of requiring PCIe DMA from host memory.\n\n**Transmission paths** (preference order):\n\n1. Inline (packet ≤ value): data copied into Work Queue Entry, NIC\n   fetches the data along with the Work Queue Entry.\n2. On-Device Memory (if `max_on_device_memory` > 0):\n   data is copied to the NIC internal memory, no PCIe round-trip.\n3. Host DMA: NIC reads from host via PCIe.\n\n**Tradeoffs:**\n\n- *High (toward 884):* More packets skip DMA, lower per-packet\n  latency. But larger Work Queue Entries reduce Send Queue depth\n  (fewer in-flight packets) and more CPU from memcpy.\n- *Low/0:* More queue depth, less CPU on send path. But more\n  packets take the slower DMA path.\n\n**Sizing:** Match to typical send payload size. Default (204)\ncorresponds to BlueFlame buffer capacity (4 Work Queue Entry\nBasic Blocks) and covers most control traffic (TCP\nacknowledgments, small UDP). Increase toward 884 only when\nlatency-critical packets are 204-884 bytes. For applications\nsending mostly large packets, the default is sufficient since\nthose exceed any inline threshold."
                                 },
+                                "ring_tx_bufs_compensate": {
+                                    "type": "integer",
+                                    "default": 256,
+                                    "minimum": 1,
+                                    "maximum": 2147483647,
+                                    "title": "Ring TX buffer refill batch",
+                                    "description": "Maps to XLIO_RING_TX_BUFS_COMPENSATE environment variable.\nBatch size for fetching buffers from a global pool into a ring cache. Applies independently to copied TX buffers and zero-copy descriptors.\n\nWhen a cache cannot satisfy a request for X buffers, the ring fetches max(this value, X) additional buffers, rounded up to a multiple of this value. The full request is used, not just the shortage. This value also controls the initial copied-TX cache population and the minimum ring-owned count for returning buffers (twice this value).\n\nReturns to the global pool require more than half of the ring-owned buffers to be free and the `ring_tx_bufs_reuse_factor` condition to pass. Each return transfers half of the free buffers.\n\nLarger batches can reduce global-pool access frequency but retain more buffers per ring."
+                                },
+                                "ring_tx_bufs_reuse_factor": {
+                                    "type": "integer",
+                                    "default": 100,
+                                    "minimum": 1,
+                                    "maximum": 4294967295,
+                                    "title": "Ring TX buffer reuse factor",
+                                    "description": "Maps to XLIO_RING_TX_BUFS_REUSE_FACTOR environment variable.\nMinimum reuse factor required before a ring cache can return buffers to its global pool.\n\nEach ring independently counts the buffers successfully allocated from its copied-TX and zero-copy caches (AC). For each cache, return_count is half of its currently free buffers, rounded down. A return requires AC / factor >= return_count, where factor is this value. The AC counter starts at zero and resets when that cache returns buffers to its global pool. Fetching buffers and freeing buffers into the ring cache do not reset it.\n\nWith the default factor 100 and return_count=256, the ratio condition first permits a return at AC=25600.\n\nHigher values require more local allocations per buffer returned, delaying return of buffers to the global pool. See `ring_tx_bufs_compensate` for refill sizing and the ownership threshold."
+                                },
                                 "udp_buffer_batch": {
                                     "type": "integer",
                                     "default": 8,

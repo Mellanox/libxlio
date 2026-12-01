@@ -581,19 +581,6 @@ int priv_read_file(const char *path, char *buf, size_t size,
     return len;
 }
 
-int read_file_to_int(const char *path, int default_value, vlog_levels_t log_level /*VLOG_WARNING*/)
-{
-    int value = -1;
-    std::ifstream file_stream(path);
-    if (!file_stream || !(file_stream >> value)) {
-        VLOG_PRINTF(log_level,
-                    "Couldn't read an integer from file %s (errno %d %m), we'll use default %d",
-                    path, errno, default_value);
-        return default_value;
-    }
-    return value;
-}
-
 int get_port_from_ifname(const char *ifname)
 {
     int port_num, dev_id = -1, dev_port = -1;

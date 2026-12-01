@@ -145,8 +145,6 @@ public:
     // Once we are done with the registry, we can destroy it to free the memory
     void destroy_registry() const { m_runtime_registry = std::experimental::nullopt; }
 
-    // Update parameters for multi-process applications
-    void update_multi_process_params();
     void fixup_params();
     char *app_name;
     char app_id[MAX_APP_ID_LENGHT];
@@ -191,6 +189,8 @@ public:
     uint32_t tx_prefetch_bytes;
     uint32_t tx_bufs_batch_udp;
     uint32_t tx_bufs_batch_tcp;
+    uint32_t ring_tx_bufs_compensate;
+    uint32_t ring_tx_bufs_reuse_factor;
     uint32_t tx_segs_batch_tcp;
 
     uint32_t rx_buf_size;
@@ -419,17 +419,19 @@ extern const mce_sys_var &safe_mce_sys();
 #define SYS_VAR_RING_LIMIT_PER_INTERFACE "XLIO_RING_LIMIT_PER_INTERFACE"
 #define SYS_VAR_RING_DEV_MEM_TX          "XLIO_RING_DEV_MEM_TX"
 
-#define SYS_VAR_ZC_CACHE_THRESHOLD    "XLIO_ZC_CACHE_THRESHOLD"
-#define SYS_VAR_TX_BUF_SIZE           "XLIO_TX_BUF_SIZE"
-#define SYS_VAR_TCP_NODELAY_TRESHOLD  "XLIO_TCP_NODELAY_TRESHOLD"
-#define SYS_VAR_TX_NUM_WRE            "XLIO_TX_WRE"
-#define SYS_VAR_TX_NUM_WRE_TO_SIGNAL  "XLIO_TX_WRE_BATCHING"
-#define SYS_VAR_TX_MAX_INLINE         "XLIO_TX_MAX_INLINE"
-#define SYS_VAR_TX_MC_LOOPBACK        "XLIO_TX_MC_LOOPBACK"
-#define SYS_VAR_TX_NONBLOCKED_EAGAINS "XLIO_TX_NONBLOCKED_EAGAINS"
-#define SYS_VAR_TX_PREFETCH_BYTES     "XLIO_TX_PREFETCH_BYTES"
-#define SYS_VAR_TX_BUFS_BATCH_TCP     "XLIO_TX_BUFS_BATCH_TCP"
-#define SYS_VAR_TX_SEGS_BATCH_TCP     "XLIO_TX_SEGS_BATCH_TCP"
+#define SYS_VAR_ZC_CACHE_THRESHOLD        "XLIO_ZC_CACHE_THRESHOLD"
+#define SYS_VAR_TX_BUF_SIZE               "XLIO_TX_BUF_SIZE"
+#define SYS_VAR_TCP_NODELAY_TRESHOLD      "XLIO_TCP_NODELAY_TRESHOLD"
+#define SYS_VAR_TX_NUM_WRE                "XLIO_TX_WRE"
+#define SYS_VAR_TX_NUM_WRE_TO_SIGNAL      "XLIO_TX_WRE_BATCHING"
+#define SYS_VAR_TX_MAX_INLINE             "XLIO_TX_MAX_INLINE"
+#define SYS_VAR_TX_MC_LOOPBACK            "XLIO_TX_MC_LOOPBACK"
+#define SYS_VAR_TX_NONBLOCKED_EAGAINS     "XLIO_TX_NONBLOCKED_EAGAINS"
+#define SYS_VAR_TX_PREFETCH_BYTES         "XLIO_TX_PREFETCH_BYTES"
+#define SYS_VAR_TX_BUFS_BATCH_TCP         "XLIO_TX_BUFS_BATCH_TCP"
+#define SYS_VAR_TX_SEGS_BATCH_TCP         "XLIO_TX_SEGS_BATCH_TCP"
+#define SYS_VAR_RING_TX_BUFS_COMPENSATE   "XLIO_RING_TX_BUFS_COMPENSATE"
+#define SYS_VAR_RING_TX_BUFS_REUSE_FACTOR "XLIO_RING_TX_BUFS_REUSE_FACTOR"
 
 #define SYS_VAR_STRQ                            "XLIO_STRQ"
 #define SYS_VAR_STRQ_NUM_STRIDES                "XLIO_STRQ_NUM_STRIDES"
@@ -544,41 +546,44 @@ extern const mce_sys_var &safe_mce_sys();
  * This block consists of default values for library specific
  * configuration variables
  */
-#define MCE_DEFAULT_PRINT_REPORT             (option_3::AUTO)
-#define MCE_DEFAULT_TCP_SEND_BUFFER_SIZE     (1024 * 1024)
-#define MCE_DEFAULT_LOG_FILE                 ("")
-#define MCE_DEFAULT_CONF_FILE                ("/etc/libxlio.conf")
-#define MCE_DEFAULT_STATS_FILE               ("")
-#define MCE_DEFAULT_STATS_SHMEM_DIR          ("/tmp/xlio")
-#define MCE_DEFAULT_LOG_DETAILS              (0)
-#define MCE_DEFAULT_LOG_COLORS               (true)
-#define MCE_DEFAULT_APP_ID                   ("XLIO_DEFAULT_APPLICATION_ID")
-#define MCE_DEFAULT_HANDLE_SIGINTR           (true)
-#define MCE_DEFAULT_HANDLE_SIGFAULT          (false)
-#define MCE_DEFAULT_STATS_FD_NUM             (0)
-#define MCE_DEFAULT_QUICK_START              (false)
-#define MCE_DEFAULT_RING_ALLOCATION_LOGIC_TX (RING_LOGIC_PER_THREAD)
-#define MCE_DEFAULT_RING_ALLOCATION_LOGIC_RX (RING_LOGIC_PER_THREAD)
-#define MCE_DEFAULT_RING_MIGRATION_RATIO_TX  (-1)
-#define MCE_DEFAULT_RING_MIGRATION_RATIO_RX  (-1)
-#define MCE_DEFAULT_RING_LIMIT_PER_INTERFACE (0)
-#define MCE_DEFAULT_RING_DEV_MEM_TX          (0)
-#define MCE_DEFAULT_TCP_NODELAY_TRESHOLD     (0)
-#define MCE_DEFAULT_ZC_CACHE_THRESHOLD       (10LU * 1024 * 1024 * 1024) // 10GB
-#define MCE_DEFAULT_TX_BUF_SIZE              (0)
-#define MCE_DEFAULT_TX_NUM_WRE               (32768)
-#define MCE_DEFAULT_TX_NUM_WRE_TO_SIGNAL     (64)
-#define MCE_DEFAULT_TX_MAX_INLINE            (204) //+18(always inline ETH header) = 222
-#define MCE_DEFAULT_TX_BUILD_IP_CHKSUM       (true)
-#define MCE_DEFAULT_TX_MC_LOOPBACK           (true)
-#define MCE_DEFAULT_TX_NONBLOCKED_EAGAINS    (false)
-#define MCE_DEFAULT_TX_PREFETCH_BYTES        (256)
-#define MCE_DEFAULT_TX_BUFS_BATCH_UDP        (8)
-#define MCE_DEFAULT_TX_BUFS_BATCH_TCP        (16)
-#define MCE_DEFAULT_TX_SEGS_BATCH_TCP        (64)
-#define MCE_DEFAULT_TX_SEGS_RING_BATCH_TCP   (1024)
-#define MCE_DEFAULT_TX_SEGS_POOL_BATCH_TCP   (16384)
-#define MCE_DEFAULT_TX_NUM_SGE               (4)
+#define MCE_DEFAULT_PRINT_REPORT              (option_3::AUTO)
+#define MCE_DEFAULT_TCP_SEND_BUFFER_SIZE      (1024 * 1024)
+#define MCE_DEFAULT_LOG_FILE                  ("")
+#define MCE_DEFAULT_CONF_FILE                 ("/etc/libxlio.conf")
+#define MCE_DEFAULT_STATS_FILE                ("")
+#define MCE_DEFAULT_STATS_SHMEM_DIR           ("/tmp/xlio")
+#define MCE_DEFAULT_LOG_DETAILS               (0)
+#define MCE_DEFAULT_LOG_COLORS                (true)
+#define MCE_DEFAULT_APP_ID                    ("XLIO_DEFAULT_APPLICATION_ID")
+#define MCE_DEFAULT_HANDLE_SIGINTR            (true)
+#define MCE_DEFAULT_HANDLE_SIGFAULT           (false)
+#define MCE_DEFAULT_STATS_FD_NUM              (0)
+#define MCE_DEFAULT_QUICK_START               (false)
+#define MCE_DEFAULT_RING_ALLOCATION_LOGIC_TX  (RING_LOGIC_PER_THREAD)
+#define MCE_DEFAULT_RING_ALLOCATION_LOGIC_RX  (RING_LOGIC_PER_THREAD)
+#define MCE_DEFAULT_RING_MIGRATION_RATIO_TX   (-1)
+#define MCE_DEFAULT_RING_MIGRATION_RATIO_RX   (-1)
+#define MCE_DEFAULT_RING_LIMIT_PER_INTERFACE  (0)
+#define MCE_DEFAULT_RING_DEV_MEM_TX           (0)
+#define MCE_DEFAULT_TCP_NODELAY_TRESHOLD      (0)
+#define MCE_DEFAULT_ZC_CACHE_THRESHOLD        (10LU * 1024 * 1024 * 1024) // 10GB
+#define MCE_DEFAULT_TX_BUF_SIZE               (0)
+#define MCE_DEFAULT_TX_NUM_WRE                (32768)
+#define MCE_DEFAULT_TX_NUM_WRE_TO_SIGNAL      (64)
+#define MCE_DEFAULT_TX_MAX_INLINE             (204) //+18(always inline ETH header) = 222
+#define MCE_DEFAULT_TX_BUILD_IP_CHKSUM        (true)
+#define MCE_DEFAULT_TX_MC_LOOPBACK            (true)
+#define MCE_DEFAULT_TX_NONBLOCKED_EAGAINS     (false)
+#define MCE_DEFAULT_TX_PREFETCH_BYTES         (256)
+#define MCE_DEFAULT_TX_BUFS_BATCH_UDP         (8)
+#define MCE_DEFAULT_TX_BUFS_BATCH_TCP         (16)
+#define MCE_DEFAULT_TX_SEGS_BATCH_TCP         (64)
+#define MCE_DEFAULT_TX_SEGS_RING_BATCH_TCP    (1024)
+#define MCE_DEFAULT_TX_SEGS_POOL_BATCH_TCP    (16384)
+#define MCE_DEFAULT_TX_NUM_SGE                (4)
+#define MCE_DEFAULT_RING_TX_BUFS_COMPENSATE   (256U)
+#define MCE_MAX_RING_TX_BUFS_COMPENSATE       (UINT32_MAX / 2U)
+#define MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR (100U)
 
 #define MCE_DEFAULT_STRQ                            (option_3::ON)
 #define MCE_DEFAULT_STRQ_NUM_STRIDES                (2048)

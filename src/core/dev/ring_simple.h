@@ -285,8 +285,16 @@ protected:
 
 private:
     lock_mutex m_lock_ring_tx_buf_wait;
+    // Cache the fixed refill and return settings during construction. Buffer returns
+    // also run during teardown and must not call the lazy configuration accessor.
+    const uint32_t m_tx_bufs_compensate;
+    const uint32_t m_tx_bufs_reuse_factor;
     uint32_t m_tx_num_bufs = 0U;
     uint32_t m_zc_num_bufs = 0U;
+    // Buffers allocated from each cache since its last global-pool return.
+    // Protected by m_lock_ring_tx.
+    uint64_t m_tx_pool_allocated = 0U;
+    uint64_t m_zc_pool_allocated = 0U;
     uint32_t m_tx_num_wr = 0U;
     uint32_t m_missing_buf_ref_count = 0U;
     uint32_t m_tx_lkey = 0U; // this is the registered memory lkey for a given specific device for
