@@ -420,6 +420,49 @@ TEST_F(buffer_pool_test, tx_fetch_rounds_requests_to_complete_batches)
     }
 }
 
+TEST_F(buffer_pool_test, tx_fetch_rejects_counts_that_exceed_ring_accounting)
+{
+    const size_t max_count = UINT32_MAX;
+    for (size_t batch : {1U, 7U, MCE_DEFAULT_RING_TX_BUFS_COMPENSATE}) {
+        SCOPED_TRACE(batch);
+        create_pool(BUFFER_POOL_TX, 128, batch);
+        ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, batch, 123));
+        const auto borrowed = entries(cache);
+        const auto available = free_list();
+
+        // Reject aligned and unaligned oversized requests before pool expansion.
+        // Allocation failures protect the test from large backing allocations.
+        control().fail_data = true;
+        control().fail_metadata = true;
+        std::vector<size_t> requests = {max_count + 1U, max_count + batch, SIZE_MAX};
+        if (batch > 1U) {
+            // This count fits before rounding, but its complete batches do not.
+            requests.push_back(max_count);
+        }
+        for (size_t count : requests) {
+            SCOPED_TRACE(count);
+            const auto stats = *pool->get_stats();
+            const size_t data_requests = control().data_requests;
+            const size_t metadata_requests = control().metadata_requests;
+            EXPECT_FALSE(pool->get_buffers_thread_safe(cache, nullptr, count, 456));
+            EXPECT_FALSE(degraded());
+            EXPECT_EQ(data_requests, control().data_requests);
+            EXPECT_EQ(metadata_requests, control().metadata_requests);
+            EXPECT_EQ(stats.n_buffer_pool_no_bufs + 1U, pool->get_stats()->n_buffer_pool_no_bufs);
+            EXPECT_EQ(stats.n_buffer_pool_expands, pool->get_stats()->n_buffer_pool_expands);
+            EXPECT_EQ(borrowed, entries(cache));
+            EXPECT_EQ(available, free_list());
+            check_invariant();
+        }
+
+        // A rejected request must leave the pool usable for an ordinary refill.
+        control().fail_data = false;
+        control().fail_metadata = false;
+        ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, batch, 123));
+        check_invariant();
+    }
+}
+
 TEST_F(buffer_pool_test, rx_fetch_uses_exact_counts_and_no_batch_index)
 {
     // Check exact RX counts across the configured TX batch boundary of seven.
