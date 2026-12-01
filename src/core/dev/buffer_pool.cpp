@@ -279,14 +279,19 @@ void buffer_pool::print_full_report(vlog_levels_t log_level, bool print_only_cri
 bool buffer_pool::get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owner, size_t count,
                                           uint32_t lkey)
 {
-    std::unique_lock<decltype(m_lock)> lock(m_lock);
+    // Acquire the lock explicitly for Coverity. Constructor acquisition causes
+    // a false warning about uninitialized unique_lock state at unlock().
+    std::unique_lock<decltype(m_lock)> lock(m_lock, std::defer_lock);
+    lock.lock();
 
     mem_buf_desc_t *head;
 
-    if (m_batch_size && count % m_batch_size) {
-        const size_t extra = m_batch_size - count % m_batch_size;
+    if (m_batch_size) {
+        const size_t remainder = count % m_batch_size;
+        const size_t extra = remainder ? m_batch_size - remainder : 0U;
         // TX callers account for fetched buffers with uint32_t counters.
-        if (count > UINT32_MAX - extra) {
+        // Check count before subtraction, including requests that need no rounding.
+        if (count > UINT32_MAX || extra > UINT32_MAX - static_cast<uint32_t>(count)) {
             m_p_bpool_stat->n_buffer_pool_no_bufs++;
             return false;
         }
@@ -336,7 +341,7 @@ bool buffer_pool::get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owne
 
     // TX buffers are detached as complete batches; their initialization needs
     // only the caller's cache lock. RX retains the existing locked list walk.
-    while (count-- > 0) {
+    for (size_t i = 0; i < count; ++i) {
         mem_buf_desc_t *next = head->p_next_desc;
         if (!m_batch_size) {
             m_p_head = next;
