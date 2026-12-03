@@ -38,6 +38,7 @@
 #include "worker_thread_loop.h"
 #include "vlogger/vlogger.h"
 #include "util/sys_vars.h"
+#include "util/xlio_signal.h"
 
 #define MODULE_NAME "worker_thread"
 
@@ -57,7 +58,11 @@ void worker_thread::worker_thread_main(worker_thread &t, entity_context *ctx)
 
 void worker_thread::start_thread(entity_context *ctx)
 {
-    m_thread = std::thread(worker_thread_main, std::ref(*this), ctx);
+    {
+        // The worker thread must not run the signal handlers of the application.
+        scoped_async_signals_block signals_block;
+        m_thread = std::thread(worker_thread_main, std::ref(*this), ctx);
+    }
     while (!m_running.load()) {
         // We must wait for the thread to start to avoid races of API usage while
         // the thread can still not be ready.

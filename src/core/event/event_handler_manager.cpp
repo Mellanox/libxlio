@@ -18,6 +18,7 @@
 #include "event_handler_rdma_cm.h"
 #include "core/sock/sockinfo_tcp.h"
 #include "core/util/instrumentation.h"
+#include "core/util/xlio_signal.h"
 
 #define MODULE_NAME "evh:"
 
@@ -327,6 +328,9 @@ int event_handler_manager::start_thread()
     } else {
         evh_logdbg("Internal thread affinity not set.");
     }
+
+    // The internal thread must not run the signal handlers of the application.
+    scoped_async_signals_block signals_block;
 
     ret = pthread_create(&m_event_handler_tid, &tattr, event_handler_thread, this);
     if (ret != 0 && affinity_requested) {
