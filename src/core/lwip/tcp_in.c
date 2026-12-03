@@ -757,8 +757,13 @@ static err_t tcp_process(struct tcp_pcb *pcb, tcp_in_data *in_data)
         break;
     case FIN_WAIT_1:
         tcp_receive(pcb, in_data);
+        /* Count our FIN as acked only once it has left the send queue
+         * (pcb->unsent == NULL). The FIN is the last queued segment; a closed
+         * peer window can leave it unsent with snd_nxt before it. Guard both
+         * completion arms. */
         if (in_data->recv_flags & TF_GOT_FIN) {
-            if ((in_data->flags & TCP_ACK) && (in_data->ackno == pcb->snd_nxt)) {
+            if ((in_data->flags & TCP_ACK) && (in_data->ackno == pcb->snd_nxt) &&
+                pcb->unsent == NULL) {
                 LWIP_DEBUGF(TCP_DEBUG,
                             ("TCP connection closed: FIN_WAIT_1 %" U16_F " -> %" U16_F ".\n",
                              in_data->inseg.tcphdr->src, in_data->inseg.tcphdr->dest));
@@ -769,7 +774,8 @@ static err_t tcp_process(struct tcp_pcb *pcb, tcp_in_data *in_data)
                 tcp_ack_now(pcb);
                 set_tcp_state(pcb, CLOSING);
             }
-        } else if ((in_data->flags & TCP_ACK) && (in_data->ackno == pcb->snd_nxt)) {
+        } else if ((in_data->flags & TCP_ACK) && (in_data->ackno == pcb->snd_nxt) &&
+                   pcb->unsent == NULL) {
             set_tcp_state(pcb, FIN_WAIT_2);
         }
         break;
@@ -786,7 +792,9 @@ static err_t tcp_process(struct tcp_pcb *pcb, tcp_in_data *in_data)
         break;
     case CLOSING:
         tcp_receive(pcb, in_data);
-        if (in_data->flags & TCP_ACK && in_data->ackno == pcb->snd_nxt) {
+        /* Same invariant as LAST_ACK: our FIN counts as acked only once it has
+         * actually been transmitted (pcb->unsent == NULL). */
+        if (in_data->flags & TCP_ACK && in_data->ackno == pcb->snd_nxt && pcb->unsent == NULL) {
             LWIP_DEBUGF(TCP_DEBUG,
                         ("TCP connection closed: CLOSING %" U16_F " -> %" U16_F ".\n",
                          in_data->inseg.tcphdr->src, in_data->inseg.tcphdr->dest));
@@ -796,7 +804,11 @@ static err_t tcp_process(struct tcp_pcb *pcb, tcp_in_data *in_data)
         break;
     case LAST_ACK:
         tcp_receive(pcb, in_data);
-        if (in_data->flags & TCP_ACK && in_data->ackno == pcb->snd_nxt) {
+        /* Complete the close only once our FIN has been transmitted. The FIN is
+         * the last queued segment, so pcb->unsent == NULL proves it left the send
+         * queue. A closed peer window can leave the FIN unsent with snd_nxt before
+         * it, so an ACK reaching only snd_nxt must not complete the close. */
+        if (in_data->flags & TCP_ACK && in_data->ackno == pcb->snd_nxt && pcb->unsent == NULL) {
             LWIP_DEBUGF(TCP_DEBUG,
                         ("TCP connection closed: LAST_ACK %" U16_F " -> %" U16_F ".\n",
                          in_data->inseg.tcphdr->src, in_data->inseg.tcphdr->dest));
