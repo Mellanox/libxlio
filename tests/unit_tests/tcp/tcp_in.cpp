@@ -1010,3 +1010,225 @@ TEST(tcp_in, syn_expiry_retransmits_and_sets_syn_rto_flag)
     EXPECT_EQ(1, g_ip_output_calls);
     EXPECT_NE(0, pcb.flags & TF_SYN_RTO_REXMITTED);
 }
+
+/* A FIN stranded on ->unsent under a closed peer window must not complete the
+ * close. The state is LAST_ACK but the FIN never left the send queue, so snd_nxt
+ * still points before it. A zero-window-probe reply carrying ackno == snd_nxt must
+ * not count as an ack of the FIN; the socket stays in LAST_ACK until the FIN
+ * leaves ->unsent. */
+TEST(tcp_in, last_ack_unsent_fin_is_not_falsely_acked)
+{
+    register_noop_free_hooks();
+
+    tcp_pcb pcb;
+    init_established_pcb(pcb);
+
+    /* All data is acked; our FIN is queued but unsent because snd_wnd == 0, so
+     * snd_nxt stops at the data end and does NOT cover the FIN. */
+    const uint32_t snd = 53560;
+    pcb.lastack = snd;
+    pcb.snd_nxt = snd;
+    pcb.snd_lbb = snd;
+    pcb.snd_wnd = 0;
+    pcb.snd_wnd_max = 65535;
+    pcb.rttest_us = 0;
+
+    test_segment_storage fin;
+    init_segment(fin, /*seqno*/ snd, /*len*/ 1);
+    fin.seg.tcp_flags = TCP_ACK | TCP_FIN;
+    TCPH_SET_FLAG(fin.seg.tcphdr, TCP_FIN);
+    pcb.unsent = &fin.seg;
+    pcb.last_unsent = &fin.seg;
+    pcb.flags |= TF_FIN;
+
+    pcb.private_state = LAST_ACK;
+
+    /* Zero-window-probe reply: ackno == snd_nxt, window still closed. */
+    test_rx_packet pkt;
+    inject_ack(pcb, pkt, /*ackno*/ snd, /*seqno*/ pcb.rcv_nxt, /*wnd*/ 0);
+
+    EXPECT_EQ(get_tcp_state(&pcb), LAST_ACK)
+        << "an ACK reaching only snd_nxt must not complete the close while the FIN is unsent";
+    EXPECT_EQ(&fin.seg, pcb.unsent) << "the unsent FIN must survive, not be purged";
+}
+
+/* Control: a normal passive close still completes. The FIN was transmitted
+ * (unsent == NULL) and now sits on ->unacked; snd_nxt covers it. An ACK with
+ * ackno == snd_nxt reaches CLOSED because ->unsent is already NULL. */
+TEST(tcp_in, last_ack_completes_when_fin_was_sent)
+{
+    register_noop_free_hooks();
+
+    tcp_pcb pcb;
+    init_established_pcb(pcb);
+
+    const uint32_t fin_seq = 53560;
+    test_segment_storage fin;
+    attach_unacked_segment(pcb, fin, /*seqno*/ fin_seq, /*len*/ 0);
+    fin.seg.tcp_flags = TCP_ACK | TCP_FIN;
+    TCPH_SET_FLAG(fin.seg.tcphdr, TCP_FIN);
+    pcb.lastack = fin_seq;
+    pcb.snd_nxt = fin_seq + 1; /* the FIN charges one sequence number */
+    pcb.snd_lbb = fin_seq + 1;
+    pcb.unsent = nullptr;
+    pcb.last_unsent = nullptr;
+    pcb.flags |= TF_FIN;
+    pcb.rttest_us = 0;
+
+    pcb.private_state = LAST_ACK;
+
+    /* The peer ACKs our transmitted FIN. */
+    test_rx_packet pkt;
+    inject_ack(pcb, pkt, /*ackno*/ pcb.snd_nxt, /*seqno*/ pcb.rcv_nxt, /*wnd*/ 65535);
+
+    EXPECT_EQ(get_tcp_state(&pcb), CLOSED)
+        << "an ACK covering the transmitted FIN must still complete the close";
+}
+
+/* FIN_WAIT_1 -> FIN_WAIT_2 predicate (active close, no simultaneous peer FIN).
+ * Our FIN is stranded on ->unsent under a closed peer window, so snd_nxt stops
+ * before it. A pure ACK reaching snd_nxt must not advance while the FIN is
+ * unsent. */
+TEST(tcp_in, fin_wait_1_unsent_fin_is_not_falsely_acked)
+{
+    register_noop_free_hooks();
+
+    tcp_pcb pcb;
+    init_established_pcb(pcb);
+
+    const uint32_t snd = 53560;
+    pcb.lastack = snd;
+    pcb.snd_nxt = snd;
+    pcb.snd_lbb = snd;
+    pcb.snd_wnd = 0;
+    pcb.snd_wnd_max = 65535;
+    pcb.rttest_us = 0;
+
+    test_segment_storage fin;
+    init_segment(fin, /*seqno*/ snd, /*len*/ 1);
+    fin.seg.tcp_flags = TCP_ACK | TCP_FIN;
+    TCPH_SET_FLAG(fin.seg.tcphdr, TCP_FIN);
+    pcb.unsent = &fin.seg;
+    pcb.last_unsent = &fin.seg;
+    pcb.flags |= TF_FIN;
+
+    pcb.private_state = FIN_WAIT_1;
+
+    /* Pure ACK (no peer FIN): drives the FIN_WAIT_1 -> FIN_WAIT_2 predicate. */
+    test_rx_packet pkt;
+    inject_ack(pcb, pkt, /*ackno*/ snd, /*seqno*/ pcb.rcv_nxt, /*wnd*/ 0);
+
+    EXPECT_EQ(get_tcp_state(&pcb), FIN_WAIT_1)
+        << "an ACK reaching only snd_nxt must not advance to FIN_WAIT_2 while the FIN is unsent";
+    EXPECT_EQ(&fin.seg, pcb.unsent) << "the unsent FIN must survive";
+}
+
+/* Control: a normal active close still advances FIN_WAIT_1 -> FIN_WAIT_2. The
+ * FIN was transmitted (unsent == NULL) and snd_nxt covers it; an ACK with
+ * ackno == snd_nxt advances - with or without the fix. */
+TEST(tcp_in, fin_wait_1_completes_when_fin_was_sent)
+{
+    register_noop_free_hooks();
+
+    tcp_pcb pcb;
+    init_established_pcb(pcb);
+
+    const uint32_t fin_seq = 53560;
+    test_segment_storage fin;
+    attach_unacked_segment(pcb, fin, /*seqno*/ fin_seq, /*len*/ 0);
+    fin.seg.tcp_flags = TCP_ACK | TCP_FIN;
+    TCPH_SET_FLAG(fin.seg.tcphdr, TCP_FIN);
+    pcb.lastack = fin_seq;
+    pcb.snd_nxt = fin_seq + 1; /* the FIN charges one sequence number */
+    pcb.snd_lbb = fin_seq + 1;
+    pcb.unsent = nullptr;
+    pcb.last_unsent = nullptr;
+    pcb.flags |= TF_FIN;
+    pcb.rttest_us = 0;
+
+    pcb.private_state = FIN_WAIT_1;
+
+    test_rx_packet pkt;
+    inject_ack(pcb, pkt, /*ackno*/ pcb.snd_nxt, /*seqno*/ pcb.rcv_nxt, /*wnd*/ 65535);
+
+    EXPECT_EQ(get_tcp_state(&pcb), FIN_WAIT_2)
+        << "an ACK covering the transmitted FIN must advance FIN_WAIT_1 -> FIN_WAIT_2";
+}
+
+/* FIN_WAIT_1 pred-1 (simultaneous close): the peer's FIN arrives with the ACK
+ * (TF_GOT_FIN) while our own FIN is still stranded on ->unsent. The socket must
+ * not jump to TIME_WAIT; it falls to the CLOSING arm. */
+TEST(tcp_in, fin_wait_1_simultaneous_close_unsent_fin_is_not_falsely_acked)
+{
+    register_noop_free_hooks();
+
+    tcp_pcb pcb;
+    init_established_pcb(pcb);
+    /* tcp_ack_now() on this path makes the L3 consumer call tcp_output(); give
+     * it a working tx-pbuf allocator so the emitted ACK does not hit the
+     * fail-alloc stub. */
+    enable_ack_output(pcb);
+
+    const uint32_t snd = 53560;
+    pcb.lastack = snd;
+    pcb.snd_nxt = snd;
+    pcb.snd_lbb = snd;
+    pcb.snd_wnd = 0;
+    pcb.snd_wnd_max = 65535;
+    pcb.rttest_us = 0;
+
+    test_segment_storage fin;
+    init_segment(fin, /*seqno*/ snd, /*len*/ 1);
+    fin.seg.tcp_flags = TCP_ACK | TCP_FIN;
+    TCPH_SET_FLAG(fin.seg.tcphdr, TCP_FIN);
+    pcb.unsent = &fin.seg;
+    pcb.last_unsent = &fin.seg;
+    pcb.flags |= TF_FIN;
+
+    pcb.private_state = FIN_WAIT_1;
+
+    /* ACK carrying the peer's in-sequence FIN sets TF_GOT_FIN in tcp_receive. */
+    test_rx_packet pkt;
+    inject_ack(pcb, pkt, /*ackno*/ snd, /*seqno*/ pcb.rcv_nxt, /*wnd*/ 0,
+               /*flags*/ TCP_ACK | TCP_FIN);
+
+    EXPECT_EQ(get_tcp_state(&pcb), CLOSING)
+        << "a simultaneous close with our FIN still unsent must fall to CLOSING, not TIME_WAIT";
+    EXPECT_EQ(&fin.seg, pcb.unsent) << "the unsent FIN must survive";
+}
+
+/* CLOSING: our FIN counts as acked only once transmitted. With the FIN stranded
+ * on ->unsent (closed peer window), an ACK reaching snd_nxt must not purge the
+ * socket into TIME_WAIT. */
+TEST(tcp_in, closing_unsent_fin_is_not_falsely_acked)
+{
+    register_noop_free_hooks();
+
+    tcp_pcb pcb;
+    init_established_pcb(pcb);
+
+    const uint32_t snd = 53560;
+    pcb.lastack = snd;
+    pcb.snd_nxt = snd;
+    pcb.snd_lbb = snd;
+    pcb.snd_wnd = 0;
+    pcb.snd_wnd_max = 65535;
+    pcb.rttest_us = 0;
+
+    test_segment_storage fin;
+    init_segment(fin, /*seqno*/ snd, /*len*/ 1);
+    fin.seg.tcp_flags = TCP_ACK | TCP_FIN;
+    TCPH_SET_FLAG(fin.seg.tcphdr, TCP_FIN);
+    pcb.unsent = &fin.seg;
+    pcb.last_unsent = &fin.seg;
+    pcb.flags |= TF_FIN;
+
+    pcb.private_state = CLOSING;
+
+    test_rx_packet pkt;
+    inject_ack(pcb, pkt, /*ackno*/ snd, /*seqno*/ pcb.rcv_nxt, /*wnd*/ 0);
+
+    EXPECT_EQ(get_tcp_state(&pcb), CLOSING)
+        << "an ACK reaching only snd_nxt must not purge CLOSING into TIME_WAIT while the FIN is unsent";
+    EXPECT_EQ(&fin.seg, pcb.unsent) << "the unsent FIN must survive";
+}
