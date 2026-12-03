@@ -28,9 +28,11 @@
 #include <netlink/route/link.h>
 #include <netlink/msg.h>
 
-#include <array>
+#include <vector>
 #include <iostream>
 #include <limits>
+#include <new>
+#include <stdexcept>
 
 #include "utils/bullseye.h"
 #include "vlogger/vlogger.h"
@@ -681,15 +683,12 @@ int get_window_scaling_factor(int tcp_rmem_max, int core_rmem_max)
     return scaling_factor;
 }
 
-using netlink_buffer = std::array<uint8_t, 4096>;
-
 class socket_context_manager {
     int m_fd;
-    netlink_buffer m_buf;
+    std::vector<uint8_t> m_buf;
 
 public:
     socket_context_manager()
-        : m_buf {{}}
     {
         struct timeval tv = {
             .tv_sec = 0,
@@ -707,11 +706,6 @@ public:
         }
     }
 
-    socket_context_manager(int fd) noexcept
-        : m_fd(fd)
-        , m_buf {{}}
-    {
-    }
     ~socket_context_manager() { SYSCALL(close, m_fd); };
 
     void send_getaddr_request(uint8_t family)
@@ -741,14 +735,24 @@ public:
 
     int recv_response()
     {
-        sockaddr_nl sa = {AF_NETLINK, 0, 0, 0};
-        iovec iov = {&m_buf, m_buf.size()};
-        msghdr msg = {&sa, sizeof(sa), &iov, 1, nullptr, 0, 0};
+        // Read the full datagram. A short read discards the remaining address records.
+        ssize_t size;
+        do {
+            size = SYSCALL(recv, m_fd, nullptr, 0, MSG_PEEK | MSG_TRUNC);
+        } while (size < 0 && errno == EINTR);
+        if (size <= 0 || size > std::numeric_limits<int>::max()) {
+            return -1;
+        }
 
-        return SYSCALL(recvmsg, m_fd, &msg, 0);
+        m_buf.resize(static_cast<size_t>(size));
+        ssize_t received;
+        do {
+            received = SYSCALL(recv, m_fd, m_buf.data(), m_buf.size(), MSG_TRUNC);
+        } while (received < 0 && errno == EINTR);
+        return received == size ? static_cast<int>(received) : -1;
     }
 
-    nlmsghdr *get_nlmsghdr() { return reinterpret_cast<nlmsghdr *>(&m_buf); }
+    nlmsghdr *get_nlmsghdr() { return reinterpret_cast<nlmsghdr *>(m_buf.data()); }
 };
 
 int get_ip_addr_from_ifindex(uint32_t ifindex, ip_addr &addr, sa_family_t family)
@@ -764,9 +768,27 @@ int get_ip_addr_from_ifindex(uint32_t ifindex, ip_addr &addr, sa_family_t family
             }
 
             for (auto nl = socket_cm.get_nlmsghdr(); nlmsg_ok(nl, len); nl = nlmsg_next(nl, &len)) {
-                struct ifaddrmsg *ifa = reinterpret_cast<struct ifaddrmsg *>(nlmsg_data(nl));
-                if (ifa->ifa_index != ifindex || ifa->ifa_family != family ||
-                    nl->nlmsg_type != RTM_NEWADDR) {
+                if (nl->nlmsg_type == NLMSG_DONE) {
+                    return -1;
+                }
+                if (nl->nlmsg_type == NLMSG_ERROR) {
+                    if (!nlmsg_valid_hdr(nl, sizeof(nlmsgerr))) {
+                        __log_dbg("Invalid netlink error message for interface #%u", ifindex);
+                        return -1;
+                    }
+                    const auto *error = static_cast<const nlmsgerr *>(nlmsg_data(nl));
+                    if (error->error == 0) {
+                        continue;
+                    }
+                    __log_dbg("Netlink address lookup failed for interface #%u: error=%d", ifindex,
+                              error->error);
+                    return -1;
+                }
+                if (nl->nlmsg_type != RTM_NEWADDR || !nlmsg_valid_hdr(nl, sizeof(ifaddrmsg))) {
+                    continue;
+                }
+                const auto *ifa = static_cast<const ifaddrmsg *>(nlmsg_data(nl));
+                if (ifa->ifa_index != ifindex || ifa->ifa_family != family) {
                     continue;
                 }
 
@@ -782,7 +804,10 @@ int get_ip_addr_from_ifindex(uint32_t ifindex, ip_addr &addr, sa_family_t family
                 }
             }
         } while (true);
-    } catch (std::runtime_error &e) {
+    } catch (const std::runtime_error &e) {
+        __log_dbg("Failed getting ip from interface #%d - %s", ifindex, e.what());
+        return -1;
+    } catch (const std::bad_alloc &e) {
         __log_dbg("Failed getting ip from interface #%d - %s", ifindex, e.what());
         return -1;
     }
