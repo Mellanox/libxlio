@@ -322,9 +322,14 @@ def main():
             print('{}: {}'.format(name, error), file=sys.stderr)
             report_error = str(error)
             rc = rc or 1
+        if report is not None:
+            passed, failed, skipped, disabled = report
+            if passed + len(failed) + skipped == 0:
+                report_error = 'no test cases selected'
+                rc = rc or 1
+            elif failed:
+                rc = rc or 1
         summaries.append((name, report, report_error, rc, command_text, run_dir))
-        if report is not None and report[1]:
-            rc = rc or 1
         if rc:
             failures.append('{} (rc={})'.format(name, rc))
     summary = ['Test summary:'] if summaries else []
@@ -341,6 +346,8 @@ def main():
             status = ' (rc={})'.format(rc) if rc else ''
             summary.append('  Profile {}: {} passed, {} failed, {} skipped, {} disabled{}'.format(
                 name, passed, len(failed), skipped, disabled, status))
+            if error:
+                summary.append('    ERROR: ' + error)
             for test_name in failed:
                 summary.append('    FAILED: ' + test_name)
         summary.append('    Directory: ' + str(run_dir))
