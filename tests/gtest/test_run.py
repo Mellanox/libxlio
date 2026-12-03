@@ -370,6 +370,25 @@ time.sleep(25)
             call = next(call for call in self.calls() if Path(call['cwd']).name == profile)
             self.assertIn(call['cwd'], summary)
 
+    def test_zero_selected_tests_fails(self):
+        for xml in ('<testsuites/>',
+                    '<testsuites><testsuite><testcase name="DISABLED_test" '
+                    'status="notrun"/></testsuite></testsuites>'):
+            with self.subTest(xml=xml):
+                result = self.invoke('--kernel', '--addr=192.0.2.1,192.0.2.2', TEST_XML=xml)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('2 selected, 2 failures', result.stdout)
+                self.assertEqual(result.stdout.count('ERROR: no test cases selected'), 2)
+                summary = sorted((self.root / 'results').glob('*/summary.txt'))[-1].read_text()
+                self.assertIn('ERROR: no test cases selected', summary)
+
+    def test_runtime_skipped_tests_are_selected(self):
+        xml = ('<testsuites><testsuite><testcase name="skip" status="run">'
+               '<skipped/></testcase></testsuite></testsuites>')
+        result = self.invoke('--kernel', '--addr=192.0.2.1,192.0.2.2', TEST_XML=xml)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('0 passed, 0 failed, 1 skipped', result.stdout)
+
     def test_missing_or_invalid_report_is_incomplete(self):
         for env in ({'NO_TEST_XML': '1'}, {'TEST_XML': '<broken'}, {'TEST_XML': '<unrelated/>'}):
             with self.subTest(env=env):
