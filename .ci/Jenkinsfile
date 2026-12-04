@@ -5,4 +5,10 @@
 @Library('github.com/Mellanox/ci-demo@stable_media')
 def matrix = new com.mellanox.cicd.Matrix()
 
+// ci-demo diffs against origin/master when ghprbTargetBranch is unset, so a chaos
+// build of vNext would rebuild and push every CI image whose Dockerfile differs.
+if (params.do_chaos && !env.ghprbTargetBranch) {
+    env.ghprbTargetBranch = params.sha1
+}
+
 matrix.main()
