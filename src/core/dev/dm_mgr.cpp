@@ -77,11 +77,24 @@ bool dm_mgr::allocate_resources(ib_ctx_handler *ib_ctx, ring_stats_t *ring_stats
     xlio_ibv_init_dm_mr(mr_in, ib_ctx->get_ibv_pd(), allocation_size, m_p_ibv_dm);
 
     // Register On Device Memory MR
-    m_p_dm_mr = xlio_ibv_reg_dm_mr(&mr_in);
+    const bool ro_only = ib_ctx->is_relaxed_ordering_only();
+    m_p_dm_mr = xlio_ibv_reg_dm_mr(&mr_in, ro_dm_mr_access(ro_only));
     if (!m_p_dm_mr) {
+        const int reg_errno = errno;
         xlio_ibv_free_dm(m_p_ibv_dm);
         m_p_ibv_dm = nullptr;
-        dm_logerr("ibv_free_dm error - dm_mr registration failed, %d %m", errno);
+        if (ro_only) {
+            VLOG_PRINTF_ONCE_THEN_DEBUG(
+                VLOG_ERROR,
+                "dm_mr registration failed on device %s (errno=%d %s). The kernel can reject "
+                "relaxed ordering on device memory. "
+                "XLIO continues to send without device memory.\n",
+                ib_ctx->get_ibname(), reg_errno, strerror(reg_errno));
+        } else {
+            dm_logerr("ibv_free_dm error - dm_mr registration failed, %d %s", reg_errno,
+                      strerror(reg_errno));
+        }
+        errno = 0;
         return false;
     }
 
