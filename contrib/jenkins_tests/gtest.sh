@@ -215,6 +215,35 @@ function run_ci_profile()
     gtest_samples=$((gtest_samples + 1))
 }
 
+function run_ci_profiles()
+{
+    # Arguments: runs named <runner profile>-<ipv4|ipv6>, in order.
+    local run
+    for run in "$@"; do
+        case "${run##*-}" in
+        ipv4) run_ci_profile "${run%-*}" ipv4 "$gtest_addr" ;;
+        ipv6) run_ci_profile "${run%-*}" ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff ;;
+        *) gtest_failures+=("$run (unknown address family)"); rc=$((rc + 1)) ;;
+        esac
+    done
+}
+
+# Each run writes its results to $gtest_results/<run>. The EXTRA_API runs use
+# the gtest binary rebuilt with EXTRA_API_ENABLED.
+gtest_runs=(
+    r2c-full-ipv4 rto-floor-max-ipv4 r2c-default-ipv6 delegate-ipv4 delegate-ipv6
+)
+gtest_extra_api_runs=(
+    extra-ipv4 extra-ipv6 ultra-ipv4 ultra-ipv6 ultra-full-sq-ipv4
+    wtbusy-ipv4 wtbusy-ipv6 wtbusy-pow2-ipv4 wtbusy-not-pow2-ipv4
+    wtintr-ipv4 wtintr-ipv6 wtintr-pow2-ipv4 wtintr-not-pow2-ipv4
+    wtbp-ipv4 wtbp-ipv6 wtbp-pow2-ipv4 wtbp-not-pow2-ipv4
+    passthrough-loopback-wt-ipv4 passthrough-loopback-r2c-ipv4
+    passthrough-rules-wt-ipv4 passthrough-rules-r2c-ipv4
+)
+# .ci/scripts/canary.sh checks that every listed run left its results.
+printf '%s\n' "${gtest_runs[@]}" "${gtest_extra_api_runs[@]}" > "$gtest_results/expected-runs.txt"
+
 set +eE
 
 if [[ -z "${MANUAL_RUN}" ]]; then
@@ -256,11 +285,7 @@ else
     echo 'WARNING: cannot create crash diagnostic directory; collection disabled.' >&2
 fi
 
-run_ci_profile r2c-full ipv4 "$gtest_addr"
-run_ci_profile rto-floor-max ipv4 "$gtest_addr"
-run_ci_profile r2c-default ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-run_ci_profile delegate ipv4 "$gtest_addr"
-run_ci_profile delegate ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+run_ci_profiles "${gtest_runs[@]}"
 
 if [[ -z "${MANUAL_RUN}" ]]; then
 	make -C tests/gtest clean
@@ -268,27 +293,7 @@ if [[ -z "${MANUAL_RUN}" ]]; then
 	rc=$(($rc+$?))
 fi
 
-run_ci_profile extra ipv4 "$gtest_addr"
-run_ci_profile extra ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-run_ci_profile ultra ipv4 "$gtest_addr"
-run_ci_profile ultra ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-run_ci_profile ultra-full-sq ipv4 "$gtest_addr"
-run_ci_profile wtbusy ipv4 "$gtest_addr"
-run_ci_profile wtbusy ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-run_ci_profile wtbusy-pow2 ipv4 "$gtest_addr"
-run_ci_profile wtbusy-not-pow2 ipv4 "$gtest_addr"
-run_ci_profile wtintr ipv4 "$gtest_addr"
-run_ci_profile wtintr ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-run_ci_profile wtintr-pow2 ipv4 "$gtest_addr"
-run_ci_profile wtintr-not-pow2 ipv4 "$gtest_addr"
-run_ci_profile wtbp ipv4 "$gtest_addr"
-run_ci_profile wtbp ipv6 "$gtest_addr6" -r fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
-run_ci_profile wtbp-pow2 ipv4 "$gtest_addr"
-run_ci_profile wtbp-not-pow2 ipv4 "$gtest_addr"
-run_ci_profile passthrough-loopback-wt ipv4 "$gtest_addr"
-run_ci_profile passthrough-loopback-r2c ipv4 "$gtest_addr"
-run_ci_profile passthrough-rules-wt ipv4 "$gtest_addr"
-run_ci_profile passthrough-rules-r2c ipv4 "$gtest_addr"
+run_ci_profiles "${gtest_extra_api_runs[@]}"
 
 echo "Gtest samples: $gtest_samples samples, ${#gtest_failures[@]} failures"
 if ((${#gtest_failures[@]})); then
