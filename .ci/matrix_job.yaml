@@ -423,6 +423,7 @@ steps:
     run: |
       env WORKSPACE=$PWD ./contrib/jenkins_tests/unit_test.sh
     parallel: false
+    archiveJunit: 'jenkins/unit_tests.xml'
     onfail: |
       ./.ci/artifacts.sh
     archiveArtifacts-onfail: |
@@ -484,6 +485,42 @@ steps:
     archiveArtifacts-onfail: |
       jenkins/**/arch-*.tar.gz,
       jenkins/**/vg/*valgrind*.log
+
+  # Canary steps fail the pipeline when a test step above passed without
+  # leaving complete results. Each uses the containerSelector and enable flag
+  # of the step it checks, and must run before Artifacts renames the files.
+  - name: Canary (Test)
+    enable: ${do_test}
+    containerSelector:
+      - "{name: 'sockperf'}"
+      - "{name: 'sockperf-worker-threads'}"
+    run: |
+      env WORKSPACE=$PWD .ci/scripts/canary.sh test
+    parallel: false
+
+  - name: Canary (Unit Tests)
+    enable: ${do_unit_test}
+    containerSelector:
+      - "{name: 'unit-test', category: 'tool', variant: 1}"
+    run: |
+      env WORKSPACE=$PWD .ci/scripts/canary.sh unit-test
+    parallel: false
+
+  - name: Canary (Gtest)
+    enable: ${do_gtest}
+    containerSelector:
+      - "{name: 'gtest'}"
+    run: |
+      env WORKSPACE=$PWD .ci/scripts/canary.sh gtest
+    parallel: false
+
+  - name: Canary (Valgrind)
+    enable: ${do_valgrind}
+    containerSelector:
+      - "{name: 'vg'}"
+    run: |
+      env WORKSPACE=$PWD .ci/scripts/canary.sh valgrind
+    parallel: false
 
   - name: Commit
     enable: ${do_commit}
