@@ -101,6 +101,15 @@ ring_simple::ring_simple(int if_index, ring *parent, bool use_locks)
 
     m_vlan = p_ndev->get_vlan();
     create_resources();
+    // Register the capture gate only after create_resources() has completed
+    // successfully. Keep this registration at the end of the constructor.
+    // If an earlier construction step fails, the timer must not receive an
+    // address inside the CQ object from that failed construction.
+    //
+    // Register the CQ that this ring uses for RX. Do not register from the CQ
+    // base constructor: TX queue setup also creates an unused RX CQ through
+    // that constructor, and the timer must not enable recording on that CQ.
+    m_p_cq_mgr_rx->register_rx_capture();
 }
 
 ring_simple::~ring_simple()
@@ -128,7 +137,11 @@ ring_simple::~ring_simple()
     if (m_hqrx) {
         stop_active_queue_rx();
 
-        // Release QP/CQ resources
+        // Destroy the RX CQ before the ring_slave base destructor closes the
+        // shared capture slot. The CQ destructor first removes its local gate
+        // from the timer registry and waits for any current timer access to
+        // finish. This order prevents the timer from accessing the old CQ
+        // after another ring is allowed to use the shared slot.
         delete m_hqrx;
         m_hqrx = nullptr;
     }
