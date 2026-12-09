@@ -825,7 +825,8 @@ void ring_simple::return_to_global_pool()
     const uint32_t tx_return_bufs = m_tx_pool.size() / 2U;
     if (unlikely(m_tx_pool.size() > (m_tx_num_bufs / 2) &&
                  m_tx_num_bufs >= m_tx_bufs_compensate * 2U &&
-                 m_tx_pool_allocated / m_tx_bufs_reuse_factor >= tx_return_bufs)) {
+                 (m_tx_bufs_reuse_factor == 0U ||
+                  m_tx_pool_allocated / m_tx_bufs_reuse_factor >= tx_return_bufs))) {
         m_tx_num_bufs -= tx_return_bufs;
         m_p_ring_stat->n_tx_num_bufs = m_tx_num_bufs;
         g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, tx_return_bufs);
@@ -834,7 +835,8 @@ void ring_simple::return_to_global_pool()
     const uint32_t zc_return_bufs = m_zc_pool.size() / 2U;
     if (unlikely(m_zc_pool.size() > (m_zc_num_bufs / 2) &&
                  m_zc_num_bufs >= m_tx_bufs_compensate * 2U &&
-                 m_zc_pool_allocated / m_tx_bufs_reuse_factor >= zc_return_bufs)) {
+                 (m_tx_bufs_reuse_factor == 0U ||
+                  m_zc_pool_allocated / m_tx_bufs_reuse_factor >= zc_return_bufs))) {
         m_zc_num_bufs -= zc_return_bufs;
         m_p_ring_stat->n_zc_num_bufs = m_zc_num_bufs;
         g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, zc_return_bufs);

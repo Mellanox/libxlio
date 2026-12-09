@@ -575,7 +575,7 @@ extern const mce_sys_var &safe_mce_sys();
 #define MCE_DEFAULT_TX_NUM_SGE                (4)
 #define MCE_DEFAULT_RING_TX_BUFS_COMPENSATE   (256U)
 #define MCE_MAX_RING_TX_BUFS_COMPENSATE       (UINT32_MAX / 2U)
-#define MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR (100U)
+#define MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR (0U)
 
 #define MCE_DEFAULT_STRQ                            (option_3::ON)
 #define MCE_DEFAULT_STRQ_NUM_STRIDES                (2048)

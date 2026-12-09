@@ -1204,11 +1204,11 @@ void mce_sys_var::get_env_params()
 
     if ((env_ptr = getenv(SYS_VAR_RING_TX_BUFS_REUSE_FACTOR))) {
         uint32_t value;
-        if (string_utils::parse_uint32_decimal(env_ptr, value) && value > 0U) {
+        if (string_utils::parse_uint32_decimal(env_ptr, value)) {
             ring_tx_bufs_reuse_factor = value;
         } else {
             vlog_printf(VLOG_WARNING,
-                        "%s=%s must be an unsigned decimal integer in [1, %u]. "
+                        "%s=%s must be an unsigned decimal integer in [0, %u]. "
                         "Using default [%u].\n",
                         SYS_VAR_RING_TX_BUFS_REUSE_FACTOR, env_ptr, UINT32_MAX,
                         MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR);
