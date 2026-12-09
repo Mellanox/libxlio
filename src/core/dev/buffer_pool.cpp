@@ -558,7 +558,8 @@ void buffer_pool::put_buffers_thread_safe(descq_t *buffers, size_t count)
 // outside m_lock. Under m_lock, insert O(K) batch metadata and merge remainders in O(1).
 // The normal path performs no cleanup; allocation failure falls back to generic
 // locked insertion, whose cleanup is a no-op for these already-clean descriptors.
-void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count)
+void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count,
+                                                return_workspace &workspace)
 {
     assert(m_batch_size);
     const size_t amount = std::min(count, buffers->size());
@@ -566,10 +567,10 @@ void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count)
         return;
     }
 
-    std::vector<buffer_batch> batches;
-    std::vector<mem_buf_desc_t *> remainder;
+    auto &batches = workspace.batches;
+    auto &remainder = workspace.remainder;
     try {
-        // Allocate before removing anything from the cache, and outside m_lock.
+        // Grow the workspace if needed before removing buffers or taking m_lock.
         batches.resize(amount / m_batch_size);
         remainder.resize(amount % m_batch_size);
     } catch (const std::bad_alloc &) {
