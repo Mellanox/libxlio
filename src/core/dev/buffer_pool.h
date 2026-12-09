@@ -67,7 +67,20 @@ inline static void free_lwip_pbuf(struct pbuf *lwip_pbuf)
  * leaving m_batches and m_remainder unused.
  */
 class buffer_pool {
+    struct buffer_batch {
+        // Inclusive endpoints of one full batch, or of the final short remainder.
+        mem_buf_desc_t *head = nullptr;
+        mem_buf_desc_t *tail = nullptr;
+    };
+
 public:
+    // Reuse heap storage across clean returns from the same ring.
+    class return_workspace {
+        friend class buffer_pool;
+        std::vector<buffer_batch> batches;
+        std::vector<mem_buf_desc_t *> remainder;
+    };
+
     // Use the supplied heaps for payload memory and descriptors.
     // The heap registry must outlive the pool and all borrowed descriptors.
     // The caller manages statistics publication and removes it before destruction.
@@ -106,9 +119,9 @@ public:
     /**
      * Return buffers from a queue containing only clean, unreferenced TX buffers,
      * such as a ring's free-buffer cache. Each entry must have p_next_desc == nullptr.
-     * The caller must exclusively own the cache (ring TX lock or quiescent teardown).
+     * The caller must exclusively own the cache and workspace (ring TX lock or quiescent teardown).
      */
-    void put_clean_buffers_thread_safe(descq_t *buffers, size_t count);
+    void put_clean_buffers_thread_safe(descq_t *buffers, size_t count, return_workspace &workspace);
 
     void put_buffers_thread_safe(mem_buf_desc_t *buff_list);
     void put_buffers_thread_safe(mem_buf_desc_t **buff_vec, size_t count);
@@ -158,12 +171,6 @@ private:
     size_t m_n_buffers;
     size_t m_n_buffers_created;
     mem_buf_desc_t *m_p_head;
-
-    struct buffer_batch {
-        // Inclusive endpoints of one full batch, or of the final short remainder.
-        mem_buf_desc_t *head = nullptr;
-        mem_buf_desc_t *tail = nullptr;
-    };
 
     // Fixed for the pool's lifetime: configured TX refill size, or zero for RX.
     const size_t m_batch_size;
