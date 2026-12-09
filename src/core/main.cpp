@@ -5,6 +5,7 @@
  */
 
 #ifdef HAVE_CONFIG_H
+#include "core/proto/tcp_bind_plan.h"
 #include "config.h"
 #endif
 
@@ -1335,6 +1336,7 @@ extern "C" int xlio_init(void)
         print_env_vars_xlio_global_settings();
     }
     mce_sys_var::safe_instance().freeze();
+    init_tcp_bind_plan();
 
     check_debug();
     check_cpu_speed();

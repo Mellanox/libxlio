@@ -101,14 +101,24 @@ public:
     uint64_t calc_res_key_by_logic();
     inline ring_logic_t get_alloc_logic_type() { return m_res_key.get_ring_alloc_logic(); }
     inline void disable_migration() { m_ring_migration_ratio = -1; }
+    void pin_ingress_ring() { m_ring_migration_ratio = pinned_ratio; }
+    bool is_ingress_pinned() const { return m_ring_migration_ratio == pinned_ratio; }
 
     const std::string to_str() const;
 
 private:
+    // Private value that marks an ingress ring as fixed. Socket option handling uses it
+    // to reject a new receive allocation that would move the socket away from this ring.
+    static constexpr int pinned_ratio = -2;
+    // Controls how often to check for migration. A negative setting disables automatic
+    // migration. A socket that must keep its ingress ring sets this field to pinned_ratio.
     int m_ring_migration_ratio;
     int m_migration_try_count;
     source_t m_source;
     uint64_t m_migration_candidate;
+    // Key used to reserve and release this socket's ring. For a pending child with a policy
+    // other than per-IP allocation, the socket copies the listener's key to select its ingress
+    // ring.
     resource_allocation_key m_res_key;
 };
 

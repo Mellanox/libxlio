@@ -21,6 +21,7 @@
 #include "event/event_handler_ibverbs.h"
 #include "event/event_handler_rdma_cm.h"
 #include "dev/ib_ctx_handler.h"
+#include "dev/tcp_listener_claims.h"
 #include "proto/L2_address.h"
 #include "infra/cache_subject_observer.h"
 
@@ -124,6 +125,8 @@ typedef std::vector<slave_data_t *> slave_data_vector_t;
 
 class ip_data {
 public:
+    // Local address on this interface. Device discovery prefers IFA_LOCAL on point-to-point
+    // links so receive reservations use the local endpoint even when IFA_ADDRESS names the peer.
     ip_address local_addr;
     int flags;
     uint8_t prefixlen;
@@ -145,6 +148,9 @@ typedef std::unordered_map<uint32_t, uint32_t> tc_class_priority_map;
  */
 class net_device_val {
 public:
+    // All simple receive rings on this network device share this registry. It checks which
+    // listener can accept a new SYN when rules on different rings match the same traffic.
+    tcp_listener_claims listener_claims;
     enum state { DOWN, UP, RUNNING, INVALID };
     enum bond_type { NO_BOND, ACTIVE_BACKUP, LAG_8023ad };
     enum bond_xmit_hash_policy {

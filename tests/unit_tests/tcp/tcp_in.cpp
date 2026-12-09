@@ -9,6 +9,7 @@
 #include <cstring>
 #include <vector>
 
+#include "core/dev/tcp_listener_rule.h"
 #include "core/lwip/tcp.h"
 #include "core/lwip/tcp_impl.h"
 #include "core/lwip/tcp_rto.h"
@@ -223,7 +224,8 @@ struct test_rx_packet {
 
 /* Inject a pure ACK; ref=2 retains the test-owned pbuf. */
 static void inject_ack(tcp_pcb &pcb, test_rx_packet &pkt, uint32_t ackno, uint32_t seqno,
-                       uint16_t wnd = 65535, uint8_t flags = TCP_ACK)
+                       uint16_t wnd = 65535, uint8_t flags = TCP_ACK,
+                       const tcp_syn_admission *admission = nullptr)
 {
     pkt.p = {};
     std::memset(pkt.bytes, 0, sizeof(pkt.bytes));
@@ -248,7 +250,7 @@ static void inject_ack(tcp_pcb &pcb, test_rx_packet &pkt, uint32_t ackno, uint32
     pkt.p.type = PBUF_RAM;
     pkt.p.ref = 2;
 
-    L3_level_tcp_input(&pkt.p, &pcb);
+    L3_level_tcp_input_admitted(&pkt.p, &pcb, admission);
 }
 
 static err_t receive_data(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
@@ -307,6 +309,68 @@ static void init_ack_test_pcb(tcp_pcb &pcb, u32_t &received)
 }
 
 } // namespace
+
+TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
+{
+    register_noop_free_hooks();
+    struct observation {
+        // The clone callback gives lwIP this PCB. The test reads its ports and state after
+        // injecting the SYN and checks that the listener kept its own port.
+        tcp_pcb child {};
+        // The SYN callback saves the admission pointer it received. The test compares it with
+        // the pointer passed into the receive path for this packet.
+        const tcp_syn_admission *selected = nullptr;
+    } seen;
+    tcp_pcb listener {};
+    tcp_syn_admission admission {};
+    listener.private_state = LISTEN;
+    listener.local_port = 15001;
+    listener.callback_arg = &seen;
+    listener.clone_conn = [](void *arg, tcp_pcb **pcb) -> err_t {
+        *pcb = &static_cast<observation *>(arg)->child;
+        return ERR_OK;
+    };
+    listener.syn_handled_cb = [](void *arg, tcp_pcb *, const tcp_syn_admission *match) -> err_t {
+        static_cast<observation *>(arg)->selected = match;
+        return ERR_ABRT;
+    };
+
+    test_rx_packet packet;
+    inject_ack(listener, packet, 0, 1000, 65535, TCP_SYN, &admission);
+
+    EXPECT_EQ(15001, listener.local_port);
+    EXPECT_EQ(50002, seen.child.local_port);
+    EXPECT_EQ(50001, seen.child.remote_port);
+    EXPECT_EQ(SYN_RCVD, get_tcp_state(&seen.child));
+    EXPECT_EQ(&admission, seen.selected);
+}
+
+TEST(tcp_in, reusable_time_wait_connection_retires_without_accessing_old_listener)
+{
+    register_noop_free_hooks();
+    tcp_pcb child {};
+    init_established_pcb(child);
+    child.private_state = TIME_WAIT;
+    child.listen_sock = nullptr;
+    unsigned retirements = 0;
+    child.my_container = &retirements;
+    child.syn_tw_handled_cb = [](void *listener, tcp_pcb *retired) -> err_t {
+        EXPECT_EQ(nullptr, listener);
+        EXPECT_EQ(CLOSED, get_tcp_state(retired));
+        ++*static_cast<unsigned *>(retired->my_container);
+        return ERR_ABRT;
+    };
+
+    test_rx_packet old_syn;
+    inject_ack(child, old_syn, 0, child.rcv_nxt - 1, 65535, TCP_SYN);
+    EXPECT_EQ(TIME_WAIT, get_tcp_state(&child));
+    EXPECT_EQ(0U, retirements);
+
+    test_rx_packet new_syn;
+    inject_ack(child, new_syn, 0, child.rcv_nxt + 1, 65535, TCP_SYN);
+    EXPECT_EQ(CLOSED, get_tcp_state(&child));
+    EXPECT_EQ(1U, retirements);
+}
 
 TEST(tcp_in, one_data_segment_sends_ack_on_fast_timer)
 {
@@ -1228,7 +1292,7 @@ TEST(tcp_in, closing_unsent_fin_is_not_falsely_acked)
     test_rx_packet pkt;
     inject_ack(pcb, pkt, /*ackno*/ snd, /*seqno*/ pcb.rcv_nxt, /*wnd*/ 0);
 
-    EXPECT_EQ(get_tcp_state(&pcb), CLOSING)
-        << "an ACK reaching only snd_nxt must not purge CLOSING into TIME_WAIT while the FIN is unsent";
+    EXPECT_EQ(get_tcp_state(&pcb), CLOSING) << "an ACK reaching only snd_nxt must not purge "
+                                               "CLOSING into TIME_WAIT while the FIN is unsent";
     EXPECT_EQ(&fin.seg, pcb.unsent) << "the unsent FIN must survive";
 }

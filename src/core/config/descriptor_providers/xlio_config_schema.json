@@ -288,6 +288,25 @@
                             "type": "object",
                             "description": "TCP protocol settings.",
                             "properties": {
+                                "transparent": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enable": {
+                                            "type": "boolean",
+                                            "title": "Enable TCP transparent listeners",
+                                            "default": true,
+                                            "description": "Maps to XLIO_TCP_TRANSPARENT_ENABLE environment variable. Enable receive rules for IPv4 transparent TCP listeners."
+                                        },
+                                        "bind_plan_file": {
+                                            "type": "string",
+                                            "title": "TCP bind plan file",
+                                            "default": "",
+                                            "maxLength": 4095,
+                                            "description": "Maps to XLIO_TCP_BIND_PLAN_FILE environment variable. Absolute path to a manual IPv4 TCP bind plan. An empty path selects kernel table discovery on the first transparent listen."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
                                 "wmem": {
                                     "oneOf": [
                                         {

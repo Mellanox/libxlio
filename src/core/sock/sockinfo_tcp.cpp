@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -11,7 +12,9 @@
 #include <numeric>
 #include <stdio.h>
 #include <sys/time.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <linux/netfilter_ipv4.h>
 #include "util/if.h"
 #include <thread>
 #include "utils/bullseye.h"
@@ -31,6 +34,9 @@
 #include "proto/xlio_lwip.h"
 #include "proto/xlio_time.h"
 #include "core/lwip/tcp_rto.h"
+#include "core/dev/ring_slave.h"
+#include "core/dev/tcp_listener_rule.h"
+#include "core/proto/tcp_bind_plan.h"
 #include "proto/dst_entry_tcp.h"
 #include "iomux/io_mux_call.h"
 #include "sock-redirect.h"
@@ -69,6 +75,14 @@ thread_local thread_local_tcp_timers g_thread_local_tcp_timers;
 bind_no_port *g_bind_no_port = nullptr;
 
 static padded_lock_dummy g_lock_dummy_socket;
+
+// Concurrent listen and close calls wait here when one thread installs rules for their socket.
+// Each waiter checks the state of its own socket under its connection lock.
+static std::condition_variable_any &listen_install_completed()
+{
+    static std::condition_variable_any completed;
+    return completed;
+}
 
 /*
  * The following socket options are inherited by a connected TCP socket from the listening socket:
@@ -994,10 +1008,21 @@ bool sockinfo_tcp::prepare_to_close(bool process_shutdown /* = false */)
 
     lock_tcp_con();
 
+    m_state = SOCKINFO_CLOSING;
+    if (m_listener_phase.load(std::memory_order_relaxed) == listener_phase::installing ||
+        m_listen_waiters) {
+        // Ring installation temporarily releases this lock. Keep the listener alive until
+        // its bookkeeping is complete, before closing the PCB and detaching resources.
+        std::unique_lock<decltype(m_tcp_con_lock)> lock(m_tcp_con_lock, std::adopt_lock);
+        listen_install_completed().wait(lock, [this] {
+            return m_listener_phase.load(std::memory_order_relaxed) != listener_phase::installing &&
+                m_listen_waiters == 0;
+        });
+        lock.release();
+    }
+    m_listener_phase.store(listener_phase::inactive, std::memory_order_release);
     bool do_abort = safe_mce_sys().tcp_abort_on_close || m_n_rx_pkt_ready_list_count;
     bool is_listen_socket = is_server() || get_tcp_state(&m_pcb) == LISTEN;
-
-    m_state = SOCKINFO_CLOSING;
 
     /*
      * consider process_shutdown:
@@ -1072,7 +1097,9 @@ bool sockinfo_tcp::prepare_to_close(bool process_shutdown /* = false */)
         // 1. In fd_collection::del_sockfd after this method is done.
         // 2. In handle_close when fd_collection::del_sockfd is finished and we remove the
         //    socket from epfds.
-        m_pcb.syn_tw_handled_cb = &sockinfo_tcp::syn_received_timewait_cb;
+        if (is_incoming() && m_pcb.listen_sock) {
+            m_pcb.syn_tw_handled_cb = &sockinfo_tcp::syn_received_timewait_cb;
+        }
     }
 
     unlock_tcp_con();
@@ -1874,6 +1901,18 @@ send_iov:
         ? p_dst->fast_send((struct iovec *)lwip_iovec, count, attr)
         : p_dst->slow_send((struct iovec *)lwip_iovec, count, attr, p_si_tcp->m_so_ratelimit);
 
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && ret >= 0 && seg && seg->len) {
+        vlog_printf(VLOG_DEBUG, "xlio tcp-tx local=%s peer=%s fd=%d bytes=%u\n",
+                    p_si_tcp->m_bound.to_str_ip_port(true).c_str(),
+                    p_si_tcp->m_connected.to_str_ip_port(true).c_str(), p_si_tcp->m_fd, seg->len);
+    }
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && ret >= 0 && seg &&
+        (TCPH_FLAGS(seg->tcphdr) & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
+        p_si_tcp->is_ip_transparent()) {
+        vlog_printf(VLOG_DEBUG, "ip-transparent syn-ack local=%s peer=%s fd=%d\n",
+                    p_si_tcp->m_bound.to_str_ip_port(true).c_str(),
+                    p_si_tcp->m_connected.to_str_ip_port(true).c_str(), p_si_tcp->m_fd);
+    }
     rc = p_si_tcp->m_ops->handle_send_ret(ret, seg);
 
     if (unlikely(safe_mce_sys().ring_migration_ratio_tx > 0)) { // Condition for cache optimization
@@ -1939,6 +1978,12 @@ void sockinfo_tcp::tcp_state_observer(void *pcb_container, enum tcp_state new_st
 {
     sockinfo_tcp *p_si_tcp = (sockinfo_tcp *)pcb_container;
     IF_STATS_O(p_si_tcp, p_si_tcp->m_p_socket_stats->tcp_state = new_state);
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && new_state == TIME_WAIT &&
+        p_si_tcp->is_incoming() && p_si_tcp->is_ip_transparent()) {
+        vlog_printf(VLOG_DEBUG, "capture-timewait client=%s original=%s fd=%d\n",
+                    p_si_tcp->m_connected.to_str_ip_port(true).c_str(),
+                    p_si_tcp->m_bound.to_str_ip_port(true).c_str(), p_si_tcp->m_fd);
+    }
     if (new_state == SYN_SENT) {
         // A new outgoing handshake starts only after the SYN is enqueued.
         // Rejected connect attempts must preserve receive-shutdown state.
@@ -1975,9 +2020,11 @@ uint16_t sockinfo_tcp::get_route_mtu(struct tcp_pcb *pcb)
 
     route_result res;
     sa_family_t family = pcb->is_ipv6 ? AF_INET6 : AF_INET;
-    auto rule_key =
-        route_rule_table_key(reinterpret_cast<ip_address &>(pcb->local_ip),
-                             reinterpret_cast<ip_address &>(pcb->remote_ip), family, pcb->tos);
+    const auto &local = reinterpret_cast<const ip_address &>(pcb->local_ip);
+    const auto &remote = reinterpret_cast<const ip_address &>(pcb->remote_ip);
+    const bool transparent_reply = tcp_sock->is_incoming() && tcp_sock->is_ip_transparent();
+    route_rule_table_key rule_key(transparent_reply ? remote : local,
+                                  transparent_reply ? local : remote, family, pcb->tos);
     if (g_p_route_table_mgr->route_resolve(rule_key, res)) {
         if (res.mtu) {
             vlog_printf(VLOG_DEBUG, "Using route mtu %u\n", res.mtu);
@@ -2228,6 +2275,9 @@ err_t sockinfo_tcp::rx_lwip_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, e
         return err;
     }
 
+    vlog_printf(VLOG_DEBUG, "xlio tcp-rx local=%s peer=%s fd=%d bytes=%u\n",
+                conn->m_bound.to_str_ip_port(true).c_str(),
+                conn->m_connected.to_str_ip_port(true).c_str(), conn->m_fd, p->tot_len);
     conn->rx_lwip_process_chained_pbufs(p);
     conn->save_packet_info_in_ready_list(p);
 
@@ -2922,6 +2972,12 @@ void sockinfo_tcp::remove_timer()
 
 bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array)
 {
+    return rx_input_cb(p_rx_pkt_mem_buf_desc_info, pv_fd_ready_array, nullptr);
+}
+
+bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array,
+                               const tcp_syn_admission *admission)
+{
     struct tcp_pcb *pcb = nullptr;
 
     lock_tcp_con();
@@ -2969,7 +3025,7 @@ bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void 
     if (sock != this) {
         sock->m_tcp_con_lock.lock();
     }
-    L3_level_tcp_input((pbuf *)p_rx_pkt_mem_buf_desc_info, pcb);
+    L3_level_tcp_input_admitted((pbuf *)p_rx_pkt_mem_buf_desc_info, pcb, admission);
 
     // Take the wake target from the PCB socket: a reused TIME_WAIT connection
     // can receive the handshake directly through its existing steering rule.
@@ -3470,6 +3526,7 @@ int sockinfo_tcp::bind(const sockaddr *__addr, socklen_t __addrlen)
 
 int sockinfo_tcp::prepareListen()
 {
+    std::lock_guard<decltype(m_tcp_con_lock)> lock(m_tcp_con_lock);
     transport_t target_family;
     sock_addr addr;
     socklen_t addr_len;
@@ -3484,16 +3541,8 @@ int sockinfo_tcp::prepareListen()
         return -1;
     }
 
-#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
-    if (g_p_app->type != APP_NONE) {
-        if (m_sock_state == TCP_SOCK_LISTEN_READY) {
-            return 0; // prepareListen() had been called before...
-        }
-    }
-#endif
-
-    if (is_server()) {
-        return 0; // listen had been called before...
+    if (m_sock_state == TCP_SOCK_LISTEN_READY || is_server()) {
+        return 0;
     }
 
     addr.set_sa_family(m_family);
@@ -3513,7 +3562,6 @@ int sockinfo_tcp::prepareListen()
     getsockname(addr.get_p_sa(), &addr_len);
     validate_and_convert_mapped_ipv4(addr);
 
-    lock_tcp_con();
     target_family =
         __xlio_match_tcp_server(TRANS_XLIO, safe_mce_sys().app_id, addr.get_p_sa(), addr_len);
     si_tcp_logdbg("TRANSPORT: %s, sock state = %d", __xlio_get_transport_str(target_family),
@@ -3530,8 +3578,24 @@ int sockinfo_tcp::prepareListen()
         m_sock_state = TCP_SOCK_LISTEN_READY;
     }
 
-    unlock_tcp_con();
     return isPassthrough() ? 1 : 0;
+}
+
+bool sockinfo_tcp::refresh_ip_transparent()
+{
+    // An untracked dup can change this kernel option on the same open file description.
+    if (is_shadow_socket_present()) {
+        int saved_errno = errno;
+        int enabled = 0;
+        socklen_t len = sizeof(enabled);
+        const int rc = SYSCALL(getsockopt, m_fd, IPPROTO_IP, IP_TRANSPARENT, &enabled, &len);
+        errno = saved_errno;
+        if (rc < 0) {
+            return false;
+        }
+        m_ip_transparent.store(enabled != 0, std::memory_order_relaxed);
+    }
+    return is_ip_transparent();
 }
 
 int sockinfo_tcp::listen(int backlog)
@@ -3539,6 +3603,8 @@ int sockinfo_tcp::listen(int backlog)
     si_tcp_logfuncall("");
 
     int orig_backlog = backlog;
+    const tcp_bind_plan *plan =
+        m_family == AF_INET && is_ip_transparent() ? peek_tcp_bind_plan() : nullptr;
 
     /* Linux manual doesn't describe negative backlog value, however, kernel implementation treats
      * it as the maximum allowed backlog.
@@ -3565,7 +3631,29 @@ int sockinfo_tcp::listen(int backlog)
         }
     }
     lock_tcp_con();
+    if (m_state == SOCKINFO_OPENED &&
+        m_listener_phase.load(std::memory_order_relaxed) == listener_phase::installing) {
+        std::unique_lock<decltype(m_tcp_con_lock)> lock(m_tcp_con_lock, std::adopt_lock);
+        ++m_listen_waiters;
+        listen_install_completed().wait(lock, [this] {
+            return m_listener_phase.load(std::memory_order_relaxed) != listener_phase::installing;
+        });
+        if (--m_listen_waiters == 0 && m_state == SOCKINFO_CLOSING) {
+            listen_install_completed().notify_all();
+        }
+        lock.release();
+    }
+    if (m_state != SOCKINFO_OPENED) {
+        errno = EBADF;
+        unlock_tcp_con();
+        return -1;
+    }
 
+    if (isPassthrough()) {
+        const int rc = SYSCALL(listen, m_fd, orig_backlog);
+        unlock_tcp_con();
+        return rc;
+    }
     if (is_server()) {
         // if listen is called again - only update the backlog
         // TODO: check if need to drop item in existing queues
@@ -3600,29 +3688,54 @@ int sockinfo_tcp::listen(int backlog)
     tcp_clone_conn(&m_pcb, sockinfo_tcp::clone_conn_cb);
     tcp_accepted_pcb(&m_pcb, sockinfo_tcp::accepted_pcb_cb);
 
+    m_listener_phase.store(listener_phase::installing, std::memory_order_relaxed);
+    int rc = install_listen_rules(orig_backlog, plan);
+    const bool closing = m_state != SOCKINFO_OPENED;
+    const bool active =
+        !closing && rc == 0 && !isPassthrough() && m_sock_state == TCP_SOCK_ACCEPT_READY;
+    m_listener_phase.store(active ? listener_phase::ready : listener_phase::inactive,
+                           std::memory_order_release);
+    if (closing || m_listen_waiters) {
+        listen_install_completed().notify_all();
+    }
+    if (closing) {
+        errno = EBADF;
+        rc = -1;
+    }
+    unlock_tcp_con();
+    return rc;
+}
+
+// Called with the connection lock. Keep it held on return so phase publication and close serialize.
+int sockinfo_tcp::install_listen_rules(int orig_backlog, const tcp_bind_plan *plan)
+{
     bool success = false;
     if (should_use_threads_mode()) {
         create_listen_context();
         start_sockinfo_tcp_listen_objects();
         success = wait_for_listen_rss_children_ready();
     } else {
-        success = attach_as_uc_receiver(ROLE_TCP_SERVER);
+        success = attach_tcp_listen_rules(this, plan);
     }
 
+    if (m_state != SOCKINFO_OPENED) {
+        errno = EBADF;
+        return -1;
+    }
     if (!success) {
-        /* we will get here if attach_as_uc_receiver failed */
-        passthrough_unlock("Fallback the connection to os");
+        shutdown_rx();
+        setPassthrough();
         return SYSCALL(listen, m_fd, orig_backlog);
     }
 
     // Calling to orig_listen() by default to monitor connection requests for not offloaded
     // sockets
     if (SYSCALL(listen, m_fd, orig_backlog)) {
-        // NOTE: The attach_as_uc_receiver at this stage already created steering rules.
-        // Packets may arrive into the queues and the application may theoreticaly
-        // call accept() with success.
+        const int listen_errno = errno;
+        shutdown_rx();
+        m_sock_state = TCP_SOCK_LISTEN_READY;
         si_tcp_logdbg("orig_listen failed");
-        unlock_tcp_con();
+        errno = listen_errno;
         return -1;
     }
 
@@ -3638,13 +3751,12 @@ int sockinfo_tcp::listen(int backlog)
             } else {
                 si_tcp_logerr("failed to add user's fd to internal epfd errno=%d (%m)", errno);
                 destructor_helper_tcp();
-                passthrough_unlock("Fallback the connection to os");
+                setPassthrough();
                 return 0;
             }
         }
     }
 
-    unlock_tcp_con();
     return 0;
 }
 
@@ -3922,6 +4034,7 @@ sockinfo_tcp *sockinfo_tcp::accept_clone()
 
     si->m_parent = this;
     si->m_b_incoming = true;
+    si->m_ip_transparent.store(is_ip_transparent(), std::memory_order_relaxed);
 
     si->m_sock_state = TCP_SOCK_BOUND;
     si->setPassthrough(false);
@@ -4061,7 +4174,10 @@ void sockinfo_tcp::remove_received_syn_socket(sockinfo_tcp *accepted)
     sockinfo_tcp::create_flow_tuple_key_from_pcb(key, &(accepted->m_pcb));
 
     // The PCB should be removed from the listen socket list of awaiting PCBs.
-    if (!m_syn_received.erase(key)) {
+    auto found = m_syn_received.find(key);
+    if (found != m_syn_received.end() && found->second == &accepted->m_pcb) {
+        m_syn_received.erase(found);
+    } else {
         si_tcp_logwarn("Unable to find the established pcb in m_syn_received");
     }
 }
@@ -4134,15 +4250,28 @@ err_t sockinfo_tcp::accept_lwip_cb(void *arg, struct tcp_pcb *child_pcb, err_t e
         new_sock->m_conn_state = TCP_CONN_CONNECTED;
     }
 
-    /* if attach failed, we should continue getting traffic through the listen socket */
-    // todo register as 3-tuple rule for the case the listener is gone?
     if (!new_sock->m_b_attached) {
-        if (unlikely(!new_sock->attach_as_uc_receiver(role_t(NULL), true))) {
-            __log_dbg("Unable to attach uc receiver.");
+        bool managed = false;
+        bool attached = new_sock->promote_tcp_child(new_sock, managed);
+        if (!managed) {
+            attached = new_sock->attach_as_uc_receiver(role_t(NULL), true);
         }
-        new_sock->m_b_attached = true;
+        if (!attached) {
+            __log_dbg("Unable to attach child receiver.");
+            if (managed) {
+                // lwIP aborts a failed promotion. Legacy receivers can still receive via their
+                // listener.
+                return ERR_RST;
+            }
+        }
+        new_sock->m_b_attached = attached;
     }
 
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && new_sock->is_ip_transparent()) {
+        vlog_printf(VLOG_DEBUG, "ip-transparent accepted local=%s peer=%s fd=%d\n",
+                    new_sock->m_bound.to_str_ip_port(true).c_str(),
+                    new_sock->m_connected.to_str_ip_port(true).c_str(), new_sock->m_fd);
+    }
     // Set this before moving socket to m_accepted_conns.
     // In case of err_lwip_cb we will not handle new_sock as
     // half open but treat it the same as error on accept ready socket.
@@ -4358,7 +4487,17 @@ err_t sockinfo_tcp::syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb)
     return ERR_OK;
 }
 
-err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb)
+err_t sockinfo_tcp::retire_tcp_timewait_cb(void *, struct tcp_pcb *pcb)
+{
+    auto *child = static_cast<sockinfo_tcp *>(pcb->my_container);
+    // The old file descriptor can still own unread data. Remove only this incarnation's
+    // steering so that the next SYN can select the current listener on its actual ring.
+    child->retire_tcp_child(child);
+    return ERR_ABRT;
+}
+
+err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                         const tcp_syn_admission *admission)
 {
     sockinfo_tcp *listen_sock = (sockinfo_tcp *)((arg));
 
@@ -4384,6 +4523,33 @@ err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb)
     // Pass true for passive socket to skip the transport rules checking.
     bool is_new_offloaded =
         new_sock->m_p_connected_dst_entry && new_sock->prepare_dst_to_send(true);
+
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && admission && admission->additional) {
+        if (is_new_offloaded) {
+            auto *route = new_sock->m_p_connected_dst_entry;
+            vlog_printf(VLOG_DEBUG,
+                        "capture-route client=%s original=%s rx_ifindex=%d tx_ifindex=%d mtu=%d\n",
+                        new_sock->m_connected.to_str_ip_port(true).c_str(),
+                        new_sock->m_bound.to_str_ip_port(true).c_str(),
+                        admission->ring->get_if_index(), route->get_ring()->get_if_index(),
+                        route->get_route_mtu());
+        } else {
+            vlog_printf(VLOG_DEBUG, "capture-route-drop client=%s original=%s rx_ifindex=%d\n",
+                        new_sock->m_connected.to_str_ip_port(true).c_str(),
+                        new_sock->m_bound.to_str_ip_port(true).c_str(),
+                        admission->ring->get_if_index());
+        }
+    }
+
+    if (admission && is_new_offloaded) {
+        is_new_offloaded = new_sock->attach_tcp_pending(new_sock, *admission);
+        if (is_new_offloaded) {
+            // TIME_WAIT must not reuse a withdrawn listener, even when its application
+            // still owns the old descriptor and is reading the final response.
+            newpcb->listen_sock = nullptr;
+            newpcb->syn_tw_handled_cb = &sockinfo_tcp::retire_tcp_timewait_cb;
+        }
+    }
 
     /* This can happen if there is no route back to the syn sender. So we just need to ignore it.
      * We set the state to close so we won't try to send fin when we don't have route.
@@ -4416,7 +4582,8 @@ err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb)
     return ERR_OK;
 }
 
-err_t sockinfo_tcp::syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb)
+err_t sockinfo_tcp::syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                              const tcp_syn_admission *)
 {
     sockinfo_tcp *listen_sock = (sockinfo_tcp *)((arg));
 
@@ -4845,6 +5012,9 @@ int sockinfo_tcp::shutdown(int __how)
 
     if (is_server()) {
         if (shut_rx) {
+            if (tcp_rules_ready()) {
+                m_listener_phase.store(listener_phase::inactive, std::memory_order_release);
+            }
             tcp_accept(&m_pcb, nullptr);
             tcp_syn_handled(&m_pcb, sockinfo_tcp::syn_received_drop_lwip_cb);
         }
@@ -4991,6 +5161,34 @@ int sockinfo_tcp::tcp_setsockopt(int __level, int __optname, __const void *__opt
 {
     // todo check optlen and set proper errno on failure
     si_tcp_logfunc("level=%d, optname=%d", __level, __optname);
+
+    if (m_family == AF_INET && __level == IPPROTO_IP && __optname == IP_TRANSPARENT) {
+        int fd = m_fd;
+        const bool shadowless = !is_shadow_socket_present();
+        if (shadowless) {
+            // Let the kernel validate the option and the caller's namespace capabilities.
+            fd = SYSCALL(socket, AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+            if (fd < 0) {
+                return -1;
+            }
+        }
+        std::lock_guard<decltype(m_tcp_con_lock)> guard(m_tcp_con_lock);
+        int ret = SYSCALL(setsockopt, fd, __level, __optname, __optval, __optlen);
+        if (ret == 0) {
+            int enabled = 0;
+            socklen_t len = sizeof(enabled);
+            ret = SYSCALL(getsockopt, fd, __level, __optname, &enabled, &len);
+            if (ret == 0) {
+                m_ip_transparent.store(enabled != 0, std::memory_order_relaxed);
+            }
+        }
+        if (shadowless) {
+            const int option_errno = errno;
+            SYSCALL(close, fd);
+            errno = option_errno;
+        }
+        return ret;
+    }
 
     int ret_opt;
     if ((ret_opt = sockinfo::setsockopt(__level, __optname, __optval, __optlen)) !=
@@ -5678,6 +5876,44 @@ int sockinfo_tcp::getsockopt_offload(int __level, int __optname, void *__optval,
 
 int sockinfo_tcp::getsockopt(int __level, int __optname, void *__optval, socklen_t *__optlen)
 {
+    if (m_family == AF_INET && __level == IPPROTO_IP) {
+        if (__optname == IP_TRANSPARENT) {
+            if (is_shadow_socket_present()) {
+                return SYSCALL(getsockopt, m_fd, __level, __optname, __optval, __optlen);
+            }
+            if (__optlen == nullptr) {
+                errno = EFAULT;
+                return -1;
+            }
+            if (static_cast<int>(*__optlen) < 0) {
+                errno = EINVAL;
+                return -1;
+            }
+            if (*__optlen == 0) {
+                return 0;
+            }
+            const int enabled = is_ip_transparent();
+            *__optlen = *__optlen < sizeof(enabled) ? 1U : sizeof(enabled);
+            if (__optval == nullptr) {
+                errno = EFAULT;
+                return -1;
+            }
+            if (*__optlen == 1) {
+                *static_cast<unsigned char *>(__optval) = enabled;
+            } else {
+                memcpy(__optval, &enabled, sizeof(enabled));
+            }
+            return 0;
+        }
+        // Envoy can recover the original destination from the accepted local endpoint.
+        if (__optname == SO_ORIGINAL_DST) {
+            if (is_shadow_socket_present()) {
+                return SYSCALL(getsockopt, m_fd, __level, __optname, __optval, __optlen);
+            }
+            errno = ENOPROTOOPT;
+            return -1;
+        }
+    }
     int ret = getsockopt_offload(__level, __optname, __optval, __optlen);
     if (ret != SOCKOPT_HANDLE_BY_OS) {
         return ret;
@@ -5732,6 +5968,12 @@ int sockinfo_tcp::getsockname(sockaddr *__name, socklen_t *__namelen)
         }
 
         m_bound.get_sa_by_family(__name, *__namelen, m_family);
+        if (unlikely(g_vlogger_level >= VLOG_DEBUG) && is_incoming() && is_ip_transparent()) {
+            vlog_printf(VLOG_DEBUG,
+                        "ip-transparent original-dst local=%s peer=%s fd=%d api=getsockname\n",
+                        m_bound.to_str_ip_port(true).c_str(),
+                        m_connected.to_str_ip_port(true).c_str(), m_fd);
+        }
     }
 
     return 0;

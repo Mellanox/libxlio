@@ -81,6 +81,8 @@ extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_RX_CQ_DRAIN_RATE_NS
 extern const config_var_info_t<uint32_t, int64_t> CONFIG_VAR_GRO_STREAMS_MAX;
 extern const config_var_info_t<bool> CONFIG_VAR_DISABLE_FLOW_TAG;
 extern const config_var_info_t<bool> CONFIG_VAR_TCP_2T_RULES;
+extern const config_var_info_t<bool> CONFIG_VAR_TCP_TRANSPARENT_ENABLE;
+extern const config_var_info_t<std::string> CONFIG_VAR_TCP_BIND_PLAN_FILE;
 extern const config_var_info_t<bool> CONFIG_VAR_TCP_3T_RULES;
 extern const config_var_info_t<bool> CONFIG_VAR_UDP_3T_RULES;
 extern const config_var_info_t<bool> CONFIG_VAR_ETH_MC_L2_ONLY_RULES;

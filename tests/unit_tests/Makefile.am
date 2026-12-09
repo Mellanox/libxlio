@@ -99,6 +99,13 @@ unit_tests_SOURCES = \
 	config/schema_analyzer.cpp \
 	job_queue/job_queue_test.cpp \
 	proto/mapping_test.cpp \
+	proto/tcp_bind_plan_test.cpp \
+	proto/tcp_bind_plan_cache_test.cpp \
+	$(top_srcdir)/src/core/proto/tcp_bind_plan_cache.cpp \
+	$(top_srcdir)/src/core/netlink/tcp_bind_plan_discovery.cpp \
+	$(top_srcdir)/src/core/netlink/tcp_bind_plan_legacy.cpp \
+	$(top_srcdir)/src/core/netlink/tcp_bind_plan_nft.cpp \
+	$(top_srcdir)/src/core/netlink/tcp_bind_plan_policy.cpp \
 	proto/rule_table_test.cpp \
 	worker_thread/worker_thread_test.cpp \
 	tcp/tcp_in.cpp \

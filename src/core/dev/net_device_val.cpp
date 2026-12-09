@@ -348,38 +348,15 @@ void net_device_val::set_ip_array()
         nl_msg = (struct nlmsghdr *)nl_res;
         nl_msglen = rc;
         while (NLMSG_OK(nl_msg, (size_t)nl_msglen) && (nl_msg->nlmsg_type != NLMSG_ERROR)) {
-            int nl_attrlen;
-            struct ifaddrmsg *nl_msgdata;
-            struct rtattr *nl_attr;
-
-            nl_msgdata = (struct ifaddrmsg *)NLMSG_DATA(nl_msg);
-
-            /* Process just specific if index */
-            if ((int)nl_msgdata->ifa_index == m_if_idx &&
-                (nl_msgdata->ifa_family == AF_INET || nl_msgdata->ifa_family == AF_INET6)) {
-                nl_attr = (struct rtattr *)IFA_RTA(nl_msgdata);
-                nl_attrlen = IFA_PAYLOAD(nl_msg);
-
+            auto *nl_msgdata = static_cast<const ifaddrmsg *>(NLMSG_DATA(nl_msg));
+            ip_address local;
+            if (get_local_ip_from_addrmsg(nl_msg, local) &&
+                (int)nl_msgdata->ifa_index == m_if_idx) {
                 std::unique_ptr<ip_data> p_val(new ip_data);
                 p_val->flags = nl_msgdata->ifa_flags;
                 p_val->prefixlen = nl_msgdata->ifa_prefixlen;
                 p_val->scope = nl_msgdata->ifa_scope;
-                while (RTA_OK(nl_attr, nl_attrlen)) {
-                    char *nl_attrdata = reinterpret_cast<char *>(RTA_DATA(nl_attr));
-
-                    if (nl_attr->rta_type == IFA_ADDRESS) {
-                        if (nl_msgdata->ifa_family == AF_INET) {
-                            p_val->local_addr =
-                                ip_address(*reinterpret_cast<in_addr *>(nl_attrdata));
-                        } else {
-                            p_val->local_addr =
-                                ip_address(*reinterpret_cast<in6_addr *>(nl_attrdata));
-                        }
-                        break;
-                    }
-                    nl_attr = RTA_NEXT(nl_attr, nl_attrlen);
-                }
-
+                p_val->local_addr = local;
                 if (nl_msgdata->ifa_family == AF_INET) {
                     m_ipv4.emplace_back(std::move(p_val));
                 } else {

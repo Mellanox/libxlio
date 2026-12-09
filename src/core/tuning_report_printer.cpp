@@ -20,6 +20,7 @@
 #include "config/descriptors/parameter_descriptor.h"
 #include "config/runtime_registry.h"
 #include "core/lwip/tcp_rto.h"
+#include "core/proto/tcp_bind_plan.h"
 #include "dev/buffer_pool.h"
 #include "dev/net_device_table_mgr.h"
 #include "dev/net_device_val.h"
@@ -289,6 +290,67 @@ bool tuning_report_has_errors()
     return false;
 }
 
+static void write_tcp_bind_plan(FILE *f)
+{
+    if (!safe_mce_sys().tcp_transparent_enable) {
+        fprintf(f, "\ntcp_bind_plan_source: disabled\n");
+        return;
+    }
+    const auto *plan = peek_tcp_bind_plan();
+    if (!plan) {
+        fprintf(f, "\ntcp_bind_plan_source: awaiting first transparent listen\n");
+        return;
+    }
+    const char *status = "failed";
+    switch (plan->status) {
+    case tcp_bind_status::complete:
+        status = "complete";
+        break;
+    case tcp_bind_status::denied:
+        status = "denied";
+        break;
+    case tcp_bind_status::unsupported:
+        status = "unsupported";
+        break;
+    case tcp_bind_status::failed:
+        break;
+    }
+    fprintf(f, "\ntcp_bind_plan_source: %s\ntcp_bind_plan_status: %s\ntcp_bind_plan_entries: %zu\n",
+            plan->manual ? "manual" : "kernel", status, plan->entries.size());
+    if (!plan->diagnostic.empty()) {
+        fprintf(f, "tcp_bind_plan_diagnostic: %s\n", plan->diagnostic.c_str());
+    }
+    for (const auto &entry : plan->entries) {
+        char target[INET_ADDRSTRLEN], src[INET_ADDRSTRLEN], dst[INET_ADDRSTRLEN];
+        fprintf(f,
+                "tcp_bind_plan_entry: target=%s:%u interface=%s wire_port=%u source=%s/%u "
+                "destination=%s/%u origin=%s\n",
+                inet_ntop(AF_INET, &entry.target_ip, target, sizeof(target)), entry.target_port,
+                entry.ifname.c_str(), entry.wire_port,
+                inet_ntop(AF_INET, &entry.src_network, src, sizeof(src)), entry.src_prefix,
+                inet_ntop(AF_INET, &entry.dst_network, dst, sizeof(dst)), entry.dst_prefix,
+                entry.origin.c_str());
+    }
+    for (const auto &drop : plan->drops) {
+        fprintf(f, "tcp_bind_plan_fallback_exclusion: interface=%s ports=%u-%u",
+                drop.ifname.c_str(), drop.first_port, drop.last_port);
+        for (const auto &name : drop.excluded_interfaces) {
+            fprintf(f, " except=%s", name.c_str());
+        }
+        fputc('\n', f);
+    }
+    auto &c = g_tuning_report_counters;
+    fprintf(f,
+            "tcp_bind_plan_rules_installed: %" PRIu64 "\n"
+            "tcp_bind_plan_registrations: %" PRIu64 "\n"
+            "tcp_bind_plan_admissions: %" PRIu64 "\n"
+            "tcp_bind_plan_software_misses: %" PRIu64 "\n"
+            "tcp_bind_plan_install_failures: %" PRIu64 "\n",
+            c.transparent_rules_installed.load(), c.transparent_registrations.load(),
+            c.transparent_admissions.load(), c.transparent_software_misses.load(),
+            c.transparent_install_failures.load());
+}
+
 int generate_tuning_report(const char *file_path)
 {
     if (!file_path || file_path[0] == '\0') {
@@ -336,6 +398,7 @@ int generate_tuning_report(const char *file_path)
         write_system_context(f);
         write_active_profile(f);
         write_effective_config(f);
+        write_tcp_bind_plan(f);
         aggregated_socket_stats agg = aggregate_socket_stats();
         write_runtime_stats(f, agg, duration_sec);
         write_socket_summary(f, agg);

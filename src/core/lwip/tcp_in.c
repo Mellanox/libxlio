@@ -77,7 +77,8 @@ static void tcp_receive(struct tcp_pcb *pcb, tcp_in_data *in_data);
 static bool tcp_parseopt_ts(u8_t *opts, u16_t opts_len, u32_t *tsval);
 static void tcp_parseopt(struct tcp_pcb *pcb, tcp_in_data *in_data);
 
-static void tcp_listen_input(struct tcp_pcb *pcb, tcp_in_data *in_data);
+static void tcp_listen_input(struct tcp_pcb *pcb, tcp_in_data *in_data,
+                             const struct tcp_syn_admission *admission);
 static err_t tcp_timewait_input(struct tcp_pcb *pcb, tcp_in_data *in_data);
 static s8_t tcp_quickack(struct tcp_pcb *pcb, tcp_in_data *in_data);
 static bool __attribute__((noinline))
@@ -164,6 +165,12 @@ static inline void fill_parsed_ip_hdr(const void *payload, parsed_ip_hdr_t *iphd
 }
 
 void L3_level_tcp_input(struct pbuf *p, struct tcp_pcb *pcb)
+{
+    L3_level_tcp_input_admitted(p, pcb, NULL);
+}
+
+void L3_level_tcp_input_admitted(struct pbuf *p, struct tcp_pcb *pcb,
+                                 const struct tcp_syn_admission *admission)
 {
     u8_t hdrlen;
     err_t err;
@@ -316,7 +323,7 @@ void L3_level_tcp_input(struct pbuf *p, struct tcp_pcb *pcb)
             }
         } else if (PCB_IN_LISTEN_STATE(pcb)) {
             LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_input: packed for LISTENing connection.\n"));
-            tcp_listen_input(pcb, &in_data);
+            tcp_listen_input(pcb, &in_data, admission);
             pbuf_free(p);
         } else if (PCB_IN_TIME_WAIT_STATE(pcb)) {
             LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_input: packed for TIME_WAITing connection.\n"));
@@ -349,7 +356,8 @@ void L3_level_tcp_input(struct pbuf *p, struct tcp_pcb *pcb)
  * @note the segment which arrived is saved in global variables, therefore only the pcb
  *       involved is passed as a parameter to this function
  */
-static void tcp_listen_input(struct tcp_pcb *pcb, tcp_in_data *in_data)
+static void tcp_listen_input(struct tcp_pcb *pcb, tcp_in_data *in_data,
+                             const struct tcp_syn_admission *admission)
 {
     struct tcp_pcb *npcb = NULL;
     err_t rc;
@@ -385,7 +393,7 @@ static void tcp_listen_input(struct tcp_pcb *pcb, tcp_in_data *in_data)
         /* Set up the new PCB. */
         npcb->is_ipv6 = in_data->iphdr.is_ipv6;
         ip_addr_from_raw(&npcb->local_ip, in_data->iphdr.dest, in_data->iphdr.is_ipv6);
-        npcb->local_port = pcb->local_port;
+        npcb->local_port = in_data->tcphdr->dest;
         ip_addr_from_raw(&npcb->remote_ip, in_data->iphdr.src, in_data->iphdr.is_ipv6);
         npcb->remote_port = in_data->tcphdr->src;
         set_tcp_state(npcb, SYN_RCVD);
@@ -422,7 +430,7 @@ static void tcp_listen_input(struct tcp_pcb *pcb, tcp_in_data *in_data)
 
         /* Register the new PCB so that we can begin sending segments
          for it. */
-        TCP_EVENT_SYN_RECEIVED(pcb, npcb, rc);
+        TCP_EVENT_SYN_RECEIVED(pcb, npcb, admission, rc);
         if (rc != ERR_OK) {
             return;
         }
@@ -519,6 +527,12 @@ static err_t tcp_timewait_input(struct tcp_pcb *pcb, tcp_in_data *in_data)
 #endif
         reusable &= (pcb->syn_tw_handled_cb != NULL);
         if (reusable) {
+            if (!pcb->listen_sock) {
+                /* A managed listener can be replaced during TIME_WAIT. Retire
+                 * this incarnation. A retransmitted SYN selects the current owner. */
+                tcp_abandon(pcb, 0);
+                return pcb->syn_tw_handled_cb(NULL, pcb);
+            }
             return tcp_pcb_reuse(pcb, in_data);
         } else {
             /* RFC 6191: Otherwise, silently drop the incoming SYN segment... */

@@ -238,6 +238,9 @@ int get_window_scaling_factor(int tcp_rmem_max, int core_rmem_max);
  */
 int get_ip_addr_from_ifname(const char *ifname, ip_addr &addr, sa_family_t family = AF_INET);
 
+struct nlmsghdr;
+bool get_local_ip_from_addrmsg(const nlmsghdr *message, ip_address &address);
+
 /**
  * Get Ethernet ip address from interface index
  *

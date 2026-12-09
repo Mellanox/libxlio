@@ -221,6 +221,12 @@ public:
     bool enable_striding_rq;
     bool enable_relaxed_ordering;
     bool tcp_2t_rules;
+    // Enables IPv4 transparent listener steering for this process. Initialization uses this
+    // setting to select a bind plan source. The listen path also checks it before attachment.
+    bool tcp_transparent_enable;
+    // Absolute path to the manual JSON bind plan. XLIO reads this file at initialization.
+    // An empty string selects kernel discovery on the first eligible transparent listen.
+    char tcp_bind_plan_file[PATH_MAX + 1];
     bool tcp_3t_rules;
     bool udp_3t_rules;
     bool eth_mc_l2_only_rules;
@@ -454,6 +460,8 @@ extern const mce_sys_var &safe_mce_sys();
 #define SYS_VAR_GRO_STREAMS_MAX               "XLIO_GRO_STREAMS_MAX"
 #define SYS_VAR_DISABLE_FLOW_TAG              "XLIO_DISABLE_FLOW_TAG"
 #define SYS_VAR_TCP_2T_RULES                  "XLIO_TCP_2T_RULES"
+#define SYS_VAR_TCP_TRANSPARENT_ENABLE        "XLIO_TCP_TRANSPARENT_ENABLE"
+#define SYS_VAR_TCP_BIND_PLAN_FILE            "XLIO_TCP_BIND_PLAN_FILE"
 #define SYS_VAR_TCP_3T_RULES                  "XLIO_TCP_3T_RULES"
 #define SYS_VAR_UDP_3T_RULES                  "XLIO_UDP_3T_RULES"
 #define SYS_VAR_ETH_MC_L2_ONLY_RULES          "XLIO_ETH_MC_L2_ONLY_RULES"

@@ -35,6 +35,7 @@
 #include <main.h>
 
 #include <sock/sockinfo_tcp.h>
+#include "proto/tcp_bind_plan.h"
 #include <sock/sockinfo_udp.h>
 
 #include "fd_collection.h"
@@ -897,6 +898,29 @@ EXPORT_SYMBOL int XLIO_SYMBOL(listen)(int __fd, int backlog)
     PROFILE_FUNC
 
     srdr_logdbg_entry("fd=%d, backlog=%d", __fd, backlog);
+    sockinfo *p_socket_object = fd_collection_get_sockfd(__fd);
+    sockinfo *logical_listener = p_socket_object;
+    int logical_fd = __fd;
+#if defined(DEFINED_ENVOY)
+    if (!logical_listener && g_p_app && g_p_app->type == APP_ENVOY) {
+        const int parent_fd = g_p_app->workers.dup_parent_fd(__fd);
+        if (parent_fd >= 0) {
+            logical_fd = parent_fd;
+            logical_listener = fd_collection_get_sockfd(parent_fd);
+        }
+    }
+#endif
+    auto *tcp_listener = dynamic_cast<sockinfo_tcp *>(logical_listener);
+    if (tcp_listener && tcp_listener->get_family() == AF_INET &&
+        safe_mce_sys().tcp_transparent_enable && tcp_listener->refresh_ip_transparent()) {
+        // Discover before Envoy defers listen to a worker. The caller can close the socket
+        // while the kernel tables are being read; refresh the descriptor before using it.
+        get_tcp_bind_plan();
+        if (fd_collection_get_sockfd(logical_fd) != logical_listener) {
+            errno = EBADF;
+            return -1;
+        }
+    }
 
 #if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
     if (g_p_app && g_p_app->type != APP_NONE) {
@@ -937,9 +961,6 @@ EXPORT_SYMBOL int XLIO_SYMBOL(listen)(int __fd, int backlog)
         g_p_app->workers.record_listen_fd(__fd, gettid());
     }
 #endif /* DEFINED_ENVOY */
-
-    sockinfo *p_socket_object = nullptr;
-    p_socket_object = fd_collection_get_sockfd(__fd);
 
     if (p_socket_object) {
         // for verifying that the socket is really offloaded
@@ -1096,7 +1117,9 @@ EXPORT_SYMBOL int XLIO_SYMBOL(setsockopt)(int __fd, int __level, int __optname,
 {
     srdr_logdbg_entry("fd=%d, level=%d, optname=%d", __fd, __level, __optname);
 
-    if (!__optval) {
+    // IP_TRANSPARENT reports EINVAL for a zero-length value, including a null pointer.
+    // Let its socket handler (or the native descriptor) preserve the kernel's error ordering.
+    if (!__optval && !(__level == IPPROTO_IP && __optname == IP_TRANSPARENT)) {
         errno = EFAULT;
         return -1;
     }

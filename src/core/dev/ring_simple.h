@@ -36,6 +36,7 @@ class ring_simple : public ring_slave {
 public:
     ring_simple(int if_index, ring *parent, bool use_locks);
     virtual ~ring_simple();
+    const hw_queue_rx *get_hw_rx_queue() const { return m_hqrx; }
 
     bool request_notification(cq_type_t cq_type) override;
     int poll_and_process_element_rx(void *pv_fd_ready_array = nullptr) override;

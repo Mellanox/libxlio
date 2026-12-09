@@ -122,13 +122,18 @@ static inline u32_t tcp_calc_slow_start_increment(u32_t acked, u16_t mss)
  */
 typedef err_t (*tcp_accept_fn)(void *arg, struct tcp_pcb *newpcb, err_t err);
 
+struct tcp_syn_admission;
 /** Function prototype for tcp syn received callback functions. Called when a new
  * syn is received.
  *
  * @param arg Additional argument to pass to the callback function (@see tcp_arg())
  * @param newpcb The new connection pcb
+ * @param admission The listener registration selected for this SYN, or NULL for a legacy
+ * receive path. The caller keeps the registration valid during this callback.
  */
-typedef err_t (*tcp_syn_handled_fn)(void *arg, struct tcp_pcb *newpcb);
+typedef err_t (*tcp_syn_handled_fn)(void *arg, struct tcp_pcb *newpcb,
+                                    const struct tcp_syn_admission *admission);
+typedef err_t (*tcp_syn_tw_handled_fn)(void *arg, struct tcp_pcb *newpcb);
 
 /** Function prototype for tcp clone callback functions. Called to clone listen pcb
  * on connection establishment.
@@ -276,15 +281,21 @@ struct tcp_pcb {
     ip_output_fn ip_output;
     /* the accept callback for listen- and normal pcbs */
     tcp_accept_fn accept;
-    /* ports are in host byte order */
+    /* Local TCP port in host byte order. A listener stores its bind port. A passive child
+     * takes the destination port from the SYN so that its replies use the service port. */
     u16_t local_port;
     u32_t rcv_wnd; /* receiver window available */
     u32_t rcv_ann_wnd; /* receiver window to announce */
     u32_t rcv_wnd_max; /* maximum available receive window */
     u32_t rcv_wnd_max_desired;
 
+    /* The listener for legacy TIME_WAIT reuse. A child with a managed exact receive rule
+     * clears this pointer after admission. That child can outlive the listener. */
     void *listen_sock;
-    tcp_syn_handled_fn syn_tw_handled_cb;
+    /* Handler for a SYN that passes the TIME_WAIT reuse checks. Legacy children give the
+     * listener the recycled PCB. Managed children retire their exact receive rule so that a
+     * retransmitted SYN can select the current listener. NULL disables reuse through a SYN. */
+    tcp_syn_tw_handled_fn syn_tw_handled_cb;
 
     /* ports are in host byte order */
     u16_t remote_port;
@@ -409,6 +420,9 @@ struct tcp_pcb {
     u8_t snd_scale;
     u8_t rcv_scale;
 
+    /* The listener calls this handler after it creates a child's PCB and before it sends
+     * SYN-ACK. The handler uses the optional admission record to register the wire tuple on
+     * the ring that received the SYN. A failure stops the handshake. */
     tcp_syn_handled_fn syn_handled_cb;
     tcp_clone_conn_fn clone_conn;
     tcp_accepted_pcb_fn accepted_pcb;

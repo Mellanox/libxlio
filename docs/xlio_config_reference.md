@@ -1,6 +1,6 @@
 # XLIO Configuration Reference
 
-This file documents all 124 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
+This file documents all 126 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
 
 > **Auto-generated** from the JSON schema by `generate_docs.py`. Do not edit manually.
 
@@ -73,6 +73,8 @@ This file documents all 124 XLIO runtime configuration parameters with their typ
   - [`network.protocols.tcp.rto_floor_msec`](#networkprotocolstcprto_floor_msec) — TCP retransmission timeout floor (msec)
   - [`network.protocols.tcp.timer_msec`](#networkprotocolstcptimer_msec) — TCP timer interval (msec)
   - [`network.protocols.tcp.timestamps`](#networkprotocolstcptimestamps) — TCP timestamps mode
+  - [`network.protocols.tcp.transparent.bind_plan_file`](#networkprotocolstcptransparentbind_plan_file) — TCP bind plan file
+  - [`network.protocols.tcp.transparent.enable`](#networkprotocolstcptransparentenable) — Enable TCP transparent listeners
   - [`network.protocols.tcp.wmem`](#networkprotocolstcpwmem) — Write buffer size (bytes)
   - [`network.timing.hw_ts_conversion`](#networktiminghw_ts_conversion) — Timestamp conversion mode
 - **[PERFORMANCE](#performance)**
@@ -1674,6 +1676,26 @@ provide no local benefit.
   messages. Only enable for interoperability with peers requiring timestamps.
 
 **Default:** `"disable" (0)`
+
+### `network.protocols.tcp.transparent.bind_plan_file`
+
+> **Type:** string
+>
+> **Maps to:** `XLIO_TCP_BIND_PLAN_FILE`
+
+Absolute path to a manual IPv4 TCP bind plan. An empty path selects kernel table discovery on the first transparent listen.
+
+**Default:** `""`
+
+### `network.protocols.tcp.transparent.enable`
+
+> **Type:** boolean
+>
+> **Maps to:** `XLIO_TCP_TRANSPARENT_ENABLE`
+
+Enable receive rules for IPv4 transparent TCP listeners.
+
+**Default:** `true`
 
 ### `network.protocols.tcp.wmem`
 

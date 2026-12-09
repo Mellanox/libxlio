@@ -8,6 +8,7 @@
 #include "config.h"
 #endif
 
+#include "proto/tcp_bind_plan.h"
 #include <sock/sockinfo.h>
 #include <sock/sock-redirect.h>
 #include <sock/sockinfo_tcp.h>
@@ -147,9 +148,32 @@ int app_conf::proc_envoy(int __op, int __fd)
 }
 #endif /* DEFINED_ENVOY */
 
+static void log_worker_listener(sockinfo *si, int parent_fd, int worker_id)
+{
+    if (g_vlogger_level < VLOG_DEBUG || g_p_app->type != APP_ENVOY) {
+        return;
+    }
+    auto *listener = dynamic_cast<sockinfo_tcp *>(si);
+    if (!listener || !listener->is_ip_transparent() || !listener->tcp_rules_ready()) {
+        return;
+    }
+    const auto *plan = peek_tcp_bind_plan();
+    if (!plan) {
+        return;
+    }
+    sock_addr bound;
+    socklen_t len = bound.get_socklen();
+    if (listener->getsockname(bound.get_p_sa(), &len) == 0) {
+        const auto fd = listener->get_fd();
+        vlog_printf(VLOG_DEBUG, "%s local=%s fd=%d parent_fd=%d worker=%d entries=%zu\n",
+                    fd == parent_fd ? "capture-worker-listener" : "capture-worker-copy",
+                    bound.to_str_ip_port(true).c_str(), fd, parent_fd, worker_id,
+                    plan->entries.size());
+    }
+}
+
 static int init_worker(int worker_id, int listen_fd)
 {
-    NOT_IN_USE(worker_id);
     app_logdbg("worker: %d fd: %d", worker_id, listen_fd);
 
     int ret = 0;
@@ -181,6 +205,9 @@ static int init_worker(int worker_id, int listen_fd)
             child_sock_fd_api = p_fd_collection->get_sockfd(listen_fd);
             if (child_sock_fd_api) {
                 ret = child_sock_fd_api->listen(child_sock_fd_api->m_back_log);
+                if (ret == 0) {
+                    log_worker_listener(child_sock_fd_api, parent_fd, worker_id);
+                }
             }
             return ret;
         }
@@ -208,6 +235,9 @@ static int init_worker(int worker_id, int listen_fd)
         child_sock_fd_api = g_p_fd_collection->get_sockfd(listen_fd);
         if (child_sock_fd_api) {
             child_sock_fd_api->copy_sockopt_fork(parent_sock_fd_api);
+            if (auto *tcp_listener = dynamic_cast<sockinfo_tcp *>(child_sock_fd_api)) {
+                tcp_listener->refresh_ip_transparent();
+            }
 
             ret = bind_internal(child_sock_fd_api, sa.get_p_sa(), sa_len);
             if (ret < 0) {
@@ -231,6 +261,7 @@ static int init_worker(int worker_id, int listen_fd)
                 if (ret < 0) {
                     app_logerr("Listen error");
                 } else {
+                    log_worker_listener(child_sock_fd_api, parent_fd, worker_id);
                     app_logdbg("Listen success");
                 }
             }

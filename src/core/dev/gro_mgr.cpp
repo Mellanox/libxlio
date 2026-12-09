@@ -43,10 +43,25 @@ bool gro_mgr::is_stream_max()
     return (m_n_flow_count >= m_n_flow_max);
 }
 
+void gro_mgr::remove_stream(rfs_uc_tcp_gro *stream)
+{
+    for (uint32_t i = 0; i < m_n_flow_count; ++i) {
+        if (m_p_rfs_arr[i] == stream) {
+            m_p_rfs_arr[i] = nullptr;
+            stream->flush(nullptr);
+            return;
+        }
+    }
+}
+
 void gro_mgr::flush_all(void *pv_fd_ready_array)
 {
     for (uint32_t i = 0; i < m_n_flow_count; i++) {
-        m_p_rfs_arr[i]->flush(pv_fd_ready_array);
+        auto *stream = m_p_rfs_arr[i];
+        m_p_rfs_arr[i] = nullptr;
+        if (stream) {
+            stream->flush(pv_fd_ready_array);
+        }
     }
     m_n_flow_count = 0;
 }

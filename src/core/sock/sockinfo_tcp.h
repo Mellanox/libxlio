@@ -27,6 +27,7 @@
 struct xlio_socket_attr;
 class poll_group;
 class sockinfo_tcp;
+struct tcp_syn_admission;
 
 #define BLOCK_THIS_RUN(blocking, flags) (blocking && !(flags & MSG_DONTWAIT))
 
@@ -226,6 +227,12 @@ public:
     }
     int bind(const sockaddr *__addr, socklen_t __addrlen) override;
     int listen(int backlog) override;
+    bool is_ip_transparent() const { return m_ip_transparent.load(std::memory_order_relaxed); }
+    bool tcp_rules_ready() const
+    {
+        return m_listener_phase.load(std::memory_order_acquire) == listener_phase::ready;
+    }
+    bool refresh_ip_transparent();
     int accept(struct sockaddr *__addr, socklen_t *__addrlen) override;
     int accept4(struct sockaddr *__addr, socklen_t *__addrlen, int __flags) override;
     int getsockname(sockaddr *__name, socklen_t *__namelen) override;
@@ -268,6 +275,7 @@ public:
 
     void update_header_field(data_updater *updater) override;
     bool rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array) override;
+    bool rx_input_cb(mem_buf_desc_t *desc, void *ready, const tcp_syn_admission *admission);
     void abort_connection();
     void tcp_shutdown_rx();
 
@@ -480,10 +488,13 @@ private:
 
     // Called when legal syn is received in order to remember the new active pcb which
     // is already created by lwip, but no sockinfo instance is created yet at this stage
-    static err_t syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb);
+    static err_t syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                      const tcp_syn_admission *admission);
+    static err_t retire_tcp_timewait_cb(void *arg, struct tcp_pcb *pcb);
     static err_t syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb);
 
-    static err_t syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb);
+    static err_t syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                           const tcp_syn_admission *admission);
 
     static err_t clone_conn_cb(void *arg, struct tcp_pcb **newpcb);
 
@@ -676,6 +687,8 @@ private:
     std::atomic<bool> m_rx_shutdown {false};
     std::atomic<int32_t> m_snd_buf;
     uint32_t m_snd_buf_max;
+    // Listener that owns this child's pending handshake. Accept clears the pointer before it
+    // queues the child. The established child releases its steering through its own receive flow.
     sockinfo_tcp *m_parent;
     // RSS has three levels: application listener -> RSS child listener -> incoming socket.
     // m_parent identifies the RSS child listener while the incoming handshake is pending;
@@ -683,8 +696,25 @@ private:
     // pointer records the application listener to wake after both receive locks are
     // released. Set by accept_lwip_cb and consumed under the socket lock by rx_input_cb.
     sockinfo_tcp *m_accept_parent_to_wake = nullptr;
-    // received packet source (true if its from internal thread)
+    // Cache the IPv4 IP_TRANSPARENT option. A listener with a kernel socket reads the option
+    // again before admitting a SYN through an additional rule. This observes changes made
+    // through another descriptor for that socket. A new child inherits the listener's value.
+    std::atomic<bool> m_ip_transparent {false};
+    enum class listener_phase : uint8_t { inactive, installing, ready };
+    // Track rule installation for this listener. Installation can release the socket lock.
+    // Other listen calls on this socket wait during that interval. The ring admits new traffic
+    // after the installer publishes ready. Receive shutdown and close clear that permission.
+    std::atomic<listener_phase> m_listener_phase {listener_phase::inactive};
+    // Count listen calls waiting for another thread to finish installing this socket's rules.
+    // Each waiter updates the count under m_tcp_con_lock. Close waits for the last one to
+    // reacquire the lock and leave the wait before it tears down the socket.
+    unsigned m_listen_waiters = 0;
+    int install_listen_rules(int backlog, const tcp_bind_plan *plan);
+    // True for the child of a passive open. A transparent child uses this information to look
+    // up the route from the original service address back to the client before sending SYN-ACK.
     bool m_b_incoming;
+    // True after the child has installed its receive path. The accept callback checks this flag
+    // before it attaches a legacy receiver or promotes a pending exact match to the child.
     bool m_b_attached;
     bool m_timer_registered = false;
     /* Live timer-lock miss streak; stats retain the socket-lifetime high-water. */
@@ -705,8 +735,9 @@ private:
         socklen_t m_peer_alen;
     */
 
-    // Relevant only for listen sockets: map connections in syn received state
-    // We need this map since for syn received connection no sockinfo is created yet!
+    // Map each incoming wire tuple to its child's PCB. The listener uses this map to send
+    // handshake packets to the correct child. Removal checks the PCB pointer so cleanup of an
+    // old connection cannot erase a newer connection that uses the same tuple.
     syn_received_map_t m_syn_received;
 
     /* pending connections */
@@ -742,6 +773,9 @@ private:
      */
     bool m_b_xlio_socket_dirty = false;
     uintptr_t m_xlio_socket_userdata = 0;
+    // Hardware rule returned by legacy steering when a socket detaches from a poll group.
+    // The socket deletes it after the group transition or during cleanup. A managed passive
+    // child releases its rule inside the ring and leaves this pointer empty.
     rfs_rule *m_p_rule_extracted = nullptr;
 
     // Ultra-API: When false, poll-group event/rx/comp callbacks are suppressed (Accepted child
