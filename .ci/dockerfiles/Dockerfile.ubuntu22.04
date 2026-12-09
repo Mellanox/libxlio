@@ -30,6 +30,15 @@ RUN apt-get update && \
     netcat \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# Envoy test image for all three pods (.ci/pipeline/envoy_matrix_job.yaml): Envoy v1.38.3 by digest, nginx, wrk
+FROM ultra-api AS envoy-ci
+COPY --from=docker.io/envoyproxy/envoy:v1.38.3@sha256:5f7c43e1147412fdb3af578c651c67478a3df818eae89d2261e707e06c209cdb \
+    /usr/local/bin/envoy /usr/local/bin/envoy
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    nginx wrk openssl \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
 # Valgrind target, installs valgrind
 FROM tests AS vg
 RUN apt-get update && \

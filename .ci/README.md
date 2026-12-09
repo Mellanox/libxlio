@@ -4,6 +4,8 @@
 
 Put a comment with "bot:retest"
 
+Envoy test for PRs to `envoy_poc` (`xlio-test-envoy`, `.ci/pipeline/envoy_matrix_job.yaml`): put a comment with "bot:envoy:retest"
+
 ## More details
 
 After create Pull Request CI runs automatically within 5 mins.
