@@ -111,6 +111,9 @@ protected:
     // Model a ring cache with the same queue type that production rings use.
     descq_t cache;
 
+    // Reuse return metadata across operations on the fixture caches.
+    buffer_pool::return_workspace workspace;
+
     // Keep borrowed descriptors outside the pool to control its free count.
     descq_t held;
 
@@ -334,13 +337,13 @@ void buffer_pool_test::drain_to_held()
 {
     const size_t batch = pool->m_batch_size;
     ASSERT_GT(batch, 0U);
-    pool->put_clean_buffers_thread_safe(&cache, cache.size());
+    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
     const size_t full = pool->get_free_count() / batch * batch;
     ASSERT_TRUE(pool->get_buffers_thread_safe(held, nullptr, full, 0));
     if (pool->get_free_count()) {
         const size_t needed = batch - pool->get_free_count();
         ASSERT_GE(held.size(), needed);
-        pool->put_clean_buffers_thread_safe(&held, needed);
+        pool->put_clean_buffers_thread_safe(&held, needed, workspace);
         ASSERT_TRUE(pool->get_buffers_thread_safe(held, nullptr, batch, 0));
     }
     ASSERT_EQ(0U, pool->get_free_count());
@@ -382,7 +385,7 @@ TEST_F(buffer_pool_test, zero_copy_pool_starts_empty_and_expands_on_fetch)
     check_invariant();
 
     // Return the clean cache and check the global list and batch index again.
-    pool->put_clean_buffers_thread_safe(&cache, cache.size());
+    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
     check_invariant();
 }
 
@@ -414,7 +417,7 @@ TEST_F(buffer_pool_test, tx_fetch_rounds_requests_to_complete_batches)
             check_invariant();
 
             // Restore all buffers before the next request size.
-            pool->put_clean_buffers_thread_safe(&cache, cache.size());
+            pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
             check_invariant();
         }
     }
@@ -534,13 +537,13 @@ TEST_F(buffer_pool_test, clean_return_limits_the_count_to_the_cache_size)
             const size_t returned = std::min(count, cache.size());
 
             // Check that the return removes at most the available cache entries.
-            pool->put_clean_buffers_thread_safe(&cache, count);
+            pool->put_clean_buffers_thread_safe(&cache, count, workspace);
             EXPECT_EQ(before + returned, pool->get_free_count());
             EXPECT_EQ(batch * 3U - returned, cache.size());
             check_invariant();
 
             // Return any remaining entries before starting the next case.
-            pool->put_clean_buffers_thread_safe(&cache, cache.size());
+            pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
         }
     }
 }
@@ -572,7 +575,8 @@ TEST_F(buffer_pool_test, remainder_merges_preserve_list_order_and_batch_boundari
 
                         // Empty the pool, then construct its initial prefix and remainder.
                         drain_to_held();
-                        pool->put_clean_buffers_thread_safe(&held, prefix * batch + old_count);
+                        pool->put_clean_buffers_thread_safe(&held, prefix * batch + old_count,
+                                                            workspace);
                         const auto before = free_list();
 
                         // Prepare a separate cache with the full batches and short remainder
@@ -597,7 +601,7 @@ TEST_F(buffer_pool_test, remainder_merges_preserve_list_order_and_batch_boundari
                                         returned.end());
 
                         // Compare the complete pointer sequence and all indexed boundaries.
-                        pool->put_clean_buffers_thread_safe(&cache, incoming);
+                        pool->put_clean_buffers_thread_safe(&cache, incoming, workspace);
                         EXPECT_EQ(expected, free_list());
                         check_invariant();
                     }
@@ -627,7 +631,7 @@ TEST_F(buffer_pool_test, fetch_removes_the_last_full_batches_and_keeps_the_remai
 
     // Return and fetch the same two batches. Cache removal reverses their order.
     // The second fetch must also replace the lkey in every descriptor.
-    pool->put_clean_buffers_thread_safe(&cache, 14);
+    pool->put_clean_buffers_thread_safe(&cache, 14, workspace);
     ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 14, 88));
     auto returned_order = expected;
     std::reverse(returned_order.begin(), returned_order.end());
@@ -668,7 +672,7 @@ TEST_F(buffer_pool_test, generic_queue_list_and_vector_returns_maintain_the_inde
 
     // Return the remaining clean entries. Fetch four batches again to check
     // that all return methods leave the pool usable.
-    pool->put_clean_buffers_thread_safe(&cache, cache.size());
+    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
     ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 28, 0));
     check_invariant();
 }
@@ -714,7 +718,7 @@ TEST_F(buffer_pool_test, cleanup_calls_completion_once_before_clean_cache_return
     pool->put_buffers_thread_safe(&cache, cache.size());
     drain_to_held();
     ASSERT_EQ(1U, completions);
-    pool->put_clean_buffers_thread_safe(&held, held.size());
+    pool->put_clean_buffers_thread_safe(&held, held.size(), workspace);
     EXPECT_EQ(1U, completions);
     check_invariant();
 }
@@ -736,7 +740,7 @@ TEST_F(buffer_pool_test, generic_return_releases_attached_memory_once)
     // must receive no additional release calls.
     pool->put_buffers_thread_safe(&cache, cache.size());
     drain_to_held();
-    pool->put_clean_buffers_thread_safe(&held, held.size());
+    pool->put_clean_buffers_thread_safe(&held, held.size(), workspace);
     EXPECT_EQ(1U, attached_memory.releases);
     check_invariant();
 }
@@ -815,15 +819,15 @@ TEST_F(buffer_pool_test, index_capacity_covers_outstanding_buffers_after_expansi
     // capacity for every descriptor, including those borrowed before expansion.
     const size_t capacity = index_capacity();
     const void *storage = index_storage();
-    pool->put_clean_buffers_thread_safe(&held, held.size());
-    pool->put_clean_buffers_thread_safe(&cache, cache.size());
+    pool->put_clean_buffers_thread_safe(&held, held.size(), workspace);
+    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
     check_invariant();
 
     // Vary fetch sizes across repeated transfers. Check that the index retains
     // its capacity and storage address without another expansion.
     for (size_t i = 0; i < 30; ++i) {
         ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, i * 7U + 1U, 0));
-        pool->put_clean_buffers_thread_safe(&cache, cache.size());
+        pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
         EXPECT_EQ(capacity, index_capacity());
         EXPECT_EQ(storage, index_storage());
         check_invariant();
@@ -969,6 +973,7 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
         threads.emplace_back([&, worker] {
             const auto owner_id = static_cast<unsigned>(worker + 1U);
             descq_t local_cache;
+            buffer_pool::return_workspace local_workspace;
             std::unordered_map<mem_buf_desc_t *, unsigned char> patterns;
             uint32_t random = owner_id;
 
@@ -1037,7 +1042,7 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
                     }
                     buffer = local_cache.prev(buffer);
                 }
-                pool->put_clean_buffers_thread_safe(&local_cache, count);
+                pool->put_clean_buffers_thread_safe(&local_cache, count, local_workspace);
                 ++returns[worker];
             } while (!errors.load() && std::chrono::steady_clock::now() < deadline);
 
@@ -1048,7 +1053,7 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
                     errors.fetch_or(wrong_return_owner);
                 }
             }
-            pool->put_clean_buffers_thread_safe(&local_cache, local_cache.size());
+            pool->put_clean_buffers_thread_safe(&local_cache, local_cache.size(), local_workspace);
         });
     }
 

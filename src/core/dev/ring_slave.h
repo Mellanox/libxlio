@@ -9,6 +9,7 @@
 
 #include "ring.h"
 #include <memory>
+#include "dev/buffer_pool.h"
 #include "dev/net_device_table_mgr.h"
 #include "util/sock_addr.h"
 
@@ -305,6 +306,8 @@ protected:
 
     descq_t m_tx_pool;
     descq_t m_zc_pool;
+    // Both caches use this workspace under the ring TX lock or during teardown.
+    buffer_pool::return_workspace m_return_workspace;
     transport_type_t m_transport_type; /* transport ETH/IB */
     std::unique_ptr<ring_stats_t> m_p_ring_stat;
     uint16_t m_vlan;
@@ -315,7 +318,7 @@ protected:
     template <typename KEY4T, typename KEY2T, typename HDR> friend class steering_handler;
 
 private:
-    uint8_t padding[58] = {}; // make class size up to a whole cache line
+    uint8_t padding[10] = {}; // make class size up to a whole cache line
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");
