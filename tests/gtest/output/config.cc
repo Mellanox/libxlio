@@ -182,7 +182,7 @@ TEST_F(output, config_show_default_values)
                {
                    // clang-format off
                    "Ring TX buffer refill batch    256                        [performance.rings.tx.ring_tx_bufs_compensate]",
-                   "Ring TX buffer reuse factor    100                        [performance.rings.tx.ring_tx_bufs_reuse_factor]"
+                   "Ring TX buffer reuse factor    0                          [performance.rings.tx.ring_tx_bufs_reuse_factor]"
                    // clang-format on
                });
 }
@@ -209,22 +209,26 @@ TEST_F(output, ring_tx_buffers_environment_validation)
     };
 
     static const test_case cases[] = {
-        {nullptr, nullptr, 256U, 100U, false},
+        {nullptr, nullptr, 256U, 0U, false},
         {"512", "7", 512U, 7U, false},
         {"1", "1", 1U, 1U, false},
         {"2147483647", "4294967295", 2147483647U, 4294967295U, false},
-        {"0", "0", 256U, 100U, true},
-        {"-1", "-1", 256U, 100U, true},
-        {"invalid", "invalid", 256U, 100U, true},
-        {"2147483648", "4294967296", 256U, 100U, true},
-        {"256tail", "100tail", 256U, 100U, true},
+        {"256", "0", 256U, 0U, false},
+        {"0", "-1", 256U, 0U, true},
+        {"-1", "-1", 256U, 0U, true},
+        {"invalid", "invalid", 256U, 0U, true},
+        {"2147483648", "4294967296", 256U, 0U, true},
+        {"256tail", "100tail", 256U, 0U, true},
     };
 
     for (const auto &item : cases) {
         std::vector<std::string> expected_strings;
+        std::vector<std::string> unexpected_strings;
         if (item.invalid) {
             expected_strings.emplace_back("Using default [256]");
-            expected_strings.emplace_back("Using default [100]");
+            expected_strings.emplace_back("Using default [0]");
+        } else {
+            unexpected_strings.emplace_back("XLIO_RING_TX_BUFS_REUSE_FACTOR=0 must be");
         }
 
         struct expected_parameter {
@@ -247,7 +251,7 @@ TEST_F(output, ring_tx_buffers_environment_validation)
 
         ASSERT_NO_FATAL_FAILURE(check_env({{"XLIO_RING_TX_BUFS_COMPENSATE", item.compensate},
                                            {"XLIO_RING_TX_BUFS_REUSE_FACTOR", item.reuse_factor}},
-                                          expected_strings));
+                                          expected_strings, unexpected_strings));
     }
 }
 
