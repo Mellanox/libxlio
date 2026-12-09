@@ -1,4 +1,6 @@
 ARG ARCH=x86_64
+# Envoy release for the envoy-ci target, set by build_args in .ci/pipeline/envoy_matrix_job.yaml
+ARG ENVOY_VERSION
 FROM harbor.mellanox.com/hpcx/$ARCH/ubuntu22.04/base AS build
 
 RUN apt-get update \
@@ -62,3 +64,13 @@ RUN apt-get update \
  && update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 100 \
                     --slave /usr/bin/clang++ clang++ /usr/bin/clang++-15 \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Envoy test image for all three pods (.ci/pipeline/envoy_matrix_job.yaml): stock Envoy, nginx, wrk.
+# Last in the file, so that building another target never reaches the Envoy stage.
+FROM docker.io/envoyproxy/envoy:${ENVOY_VERSION} AS envoy-bin
+FROM ultra-api AS envoy-ci
+COPY --from=envoy-bin /usr/local/bin/envoy /usr/local/bin/envoy
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    nginx wrk openssl \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
