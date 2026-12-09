@@ -1,0 +1,75 @@
+# Envoy configuration for the per-PR LIBXLIO-envoy job (.ci/pipeline/envoy_matrix_job.yaml).
+# .ci/scripts/envoy.sh fills the placeholders before the start: the listeners use the client-facing VF
+# (__DOWNSTREAM_IP__), upstream connections leave from the server-facing VF (__SOURCE_IP__).
+admin:
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
+static_resources:
+  listeners:
+  - name: plain_http
+    address:
+      socket_address: { address: __DOWNSTREAM_IP__, port_value: 10000 }
+    enable_reuse_port: true
+    filter_chains:
+    - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: plain
+          codec_type: AUTO
+          route_config:
+            name: all
+            virtual_hosts:
+            - name: all
+              domains: ["*"]
+              routes:
+              - match: { prefix: "/" }
+                route: { cluster: upstream }
+          http_filters:
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  - name: tls_terminate
+    address:
+      socket_address: { address: __DOWNSTREAM_IP__, port_value: 10443 }
+    enable_reuse_port: true
+    filter_chains:
+    - transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+          common_tls_context:
+            tls_certificates:
+            - certificate_chain: { filename: __CERT_DIR__/cert.pem }
+              private_key: { filename: __CERT_DIR__/key.pem }
+      filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: tls
+          codec_type: AUTO
+          route_config:
+            name: all_tls
+            virtual_hosts:
+            - name: all
+              domains: ["*"]
+              routes:
+              - match: { prefix: "/" }
+                route: { cluster: upstream }
+          http_filters:
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+  - name: upstream
+    type: STATIC
+    connect_timeout: 2s
+    upstream_bind_config:
+      source_address: { address: __SOURCE_IP__, port_value: 0 }
+    load_assignment:
+      cluster_name: upstream
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address: { address: __UPSTREAM_IP__, port_value: 8000 }

@@ -1,0 +1,189 @@
+---
+# Per-PR Envoy test, three pods on the SR-IOV VLAN:
+#   client (wrk, port 1 VF) -> proxy (Envoy with XLIO, net1 on port 2, net2 on port 1) -> server (nginx, port 2)
+# Each proxy leg joins VFs of different ports, so its traffic leaves the NIC and crosses the wire even when two
+# pods share a host; two VFs of one port would talk through the NIC's internal switch instead.
+job: LIBXLIO-envoy
+
+registry_host: nbu-harbor.gtm.nvidia.com
+registry_auth: swx-infra_harbor_credentials
+registry_path: /swx-infra/media/xlio
+
+timeout_minutes: 30
+
+kubernetes:
+  privileged: true
+  cloud: il-ipp-blossom-prod
+  nodeSelector: 'beta.kubernetes.io/os=linux'
+  namespace: swx-media
+  limits: '{memory: 8Gi, cpu: 4000m}'
+  requests: '{memory: 8Gi, cpu: 4000m}'
+  arch_table:
+    x86_64:
+      nodeSelector: 'kubernetes.io/arch=amd64'
+      jnlpImage: 'nbu-harbor.gtm.nvidia.com/toolbox/c3po-jnlp:latest'
+
+runs_on_dockers:
+  - {
+      file: '.ci/dockerfiles/Dockerfile.ubuntu22.04',
+      arch: 'x86_64',
+      name: 'proxy',
+      uri: '$arch/ubuntu22.04/envoy-ci',
+      tag: '20261208',
+      build_args: '--no-cache --target envoy-ci',
+      category: 'proxy',
+      annotations: [{ key: 'k8s.v1.cni.cncf.io/networks', value: 'sriov-port2-vlan11@net1,sriov-port1-vlan11@net2' }],
+      tolerations: "[{key: 'external-hardware', operator: 'Equal', value: 'true', effect: 'NoSchedule'}]",
+      limits: '{memory: 12Gi, cpu: 8000m, hugepages-2Mi: 6Gi, nvidia.com/sriov-cx6dx-p1: 1, nvidia.com/sriov-cx6dx-p2: 1}',
+      requests: '{memory: 12Gi, cpu: 8000m, hugepages-2Mi: 6Gi, nvidia.com/sriov-cx6dx-p1: 1, nvidia.com/sriov-cx6dx-p2: 1}',
+      caps_add: '[ IPC_LOCK, SYS_RESOURCE ]'
+    }
+  - {
+      arch: 'x86_64',
+      name: 'client',
+      url: '${registry_host}${registry_path}/${arch}/ubuntu22.04/envoy-ci:20261208',
+      category: 'client',
+      annotations: [{ key: 'k8s.v1.cni.cncf.io/networks', value: 'sriov-port1-vlan11@net1' }],
+      tolerations: "[{key: 'external-hardware', operator: 'Equal', value: 'true', effect: 'NoSchedule'}]",
+      limits: '{memory: 8Gi, cpu: 4000m, nvidia.com/sriov-cx6dx-p1: 1}',
+      requests: '{memory: 8Gi, cpu: 4000m, nvidia.com/sriov-cx6dx-p1: 1}'
+    }
+  - {
+      arch: 'x86_64',
+      name: 'server',
+      url: '${registry_host}${registry_path}/${arch}/ubuntu22.04/envoy-ci:20261208',
+      category: 'server',
+      annotations: [{ key: 'k8s.v1.cni.cncf.io/networks', value: 'sriov-port2-vlan11@net1' }],
+      tolerations: "[{key: 'external-hardware', operator: 'Equal', value: 'true', effect: 'NoSchedule'}]",
+      limits: '{memory: 8Gi, cpu: 4000m, nvidia.com/sriov-cx6dx-p2: 1}',
+      requests: '{memory: 8Gi, cpu: 4000m, nvidia.com/sriov-cx6dx-p2: 1}'
+    }
+
+# The pods hand off through env, which only groovy steps can set: server publishes UPSTREAM_IP, client CLIENT_IP,
+# proxy ENVOY_IP, client TEST_COMPLETED. Each step runs only on its pod and waits for what it needs. A step that
+# fails sets ENVOY_ABORT, so the other pods stop waiting and fail too. Steps without a hand-off are plain shell.
+pipeline_start:
+    shell: action
+    module: groovy
+    run: |
+      echo "Starting Envoy tests for LibXLIO-${sha1}"
+      currentBuild.displayName += "-${sha1}"
+      env.CLIENT_IP = ""
+      env.UPSTREAM_IP = ""
+      env.ENVOY_IP = ""
+      env.TEST_COMPLETED = "false"
+      env.ENVOY_ABORT = "false"
+
+steps:
+  # groovy only to set ENVOY_ABORT: the client and the server would otherwise wait for Envoy until their timeout
+  - name: Build libxlio
+    shell: action
+    module: groovy
+    parallel: false
+    containerSelector:
+      - "{category: 'proxy'}"
+    run: |
+      if (sh(returnStatus: true, script: ".ci/scripts/envoy.sh build") != 0) {
+        env.ENVOY_ABORT = "true"
+        error "libxlio build failed"
+      }
+
+  - name: Start nginx
+    shell: action
+    module: groovy
+    parallel: false
+    containerSelector:
+      - "{category: 'server'}"
+    run: |
+      if (sh(returnStatus: true, script: ".ci/scripts/envoy.sh upstream") != 0) {
+        env.ENVOY_ABORT = "true"
+        error "nginx upstream failed to start"
+      }
+      env.UPSTREAM_IP = sh(returnStdout: true, script: ".ci/scripts/envoy.sh ip").trim()
+
+  - name: Publish client IP
+    shell: action
+    module: groovy
+    parallel: false
+    containerSelector:
+      - "{category: 'client'}"
+    run: |
+      env.CLIENT_IP = sh(returnStdout: true, script: ".ci/scripts/envoy.sh ip").trim()
+
+  - name: Start Envoy
+    shell: action
+    module: groovy
+    parallel: false
+    containerSelector:
+      - "{category: 'proxy'}"
+    run: |
+      timeout(time: 10, unit: 'MINUTES') {
+        waitUntil(initialRecurrencePeriod: 5000, quiet: true) {
+          return (env.UPSTREAM_IP && env.CLIENT_IP) || env.ENVOY_ABORT == "true"
+        }
+      }
+      if (env.ENVOY_ABORT == "true" || sh(returnStatus: true, script: ".ci/scripts/envoy.sh start") != 0) {
+        env.ENVOY_ABORT = "true"
+        archiveArtifacts artifacts: "jenkins/envoy/proxy/logs/*", allowEmptyArchive: true
+        error "Envoy with XLIO did not start, see this stage or the server and client stages"
+      }
+      env.ENVOY_IP = sh(returnStdout: true, script: ".ci/scripts/envoy.sh ip").trim()
+
+  - name: Run traffic
+    shell: action
+    module: groovy
+    parallel: false
+    containerSelector:
+      - "{category: 'client'}"
+    run: |
+      try {
+        timeout(time: 15, unit: 'MINUTES') {
+          waitUntil(initialRecurrencePeriod: 5000, quiet: true) {
+            return env.ENVOY_IP || env.ENVOY_ABORT == "true"
+          }
+        }
+        if (env.ENVOY_ABORT == "true") {
+          error "Proxy or server pod failed, see their stages"
+        }
+        sh(returnStatus: true, script: ".ci/scripts/envoy.sh traffic")
+      } finally {
+        env.TEST_COMPLETED = "true"
+      }
+
+  - name: Serve until traffic ends
+    shell: action
+    module: groovy
+    parallel: false
+    containerSelector:
+      - "{category: 'server'}"
+    run: |
+      timeout(time: 20, unit: 'MINUTES') {
+        waitUntil(initialRecurrencePeriod: 5000, quiet: true) {
+          return env.TEST_COMPLETED == "true" || env.ENVOY_ABORT == "true"
+        }
+      }
+
+  - name: Stop Envoy
+    shell: action
+    module: groovy
+    parallel: false
+    containerSelector:
+      - "{category: 'proxy'}"
+    run: |
+      timeout(time: 20, unit: 'MINUTES') {
+        waitUntil(initialRecurrencePeriod: 5000, quiet: true) {
+          return env.TEST_COMPLETED == "true" || env.ENVOY_ABORT == "true"
+        }
+      }
+      sh(returnStatus: true, script: ".ci/scripts/envoy.sh stop")
+
+  - name: Collect Envoy logs
+    run: ls -l jenkins/envoy/*/logs
+    archiveArtifacts: 'jenkins/envoy/*/logs/*'
+
+  - name: Check results
+    containerSelector:
+      - "{category: 'proxy'}"
+      - "{category: 'client'}"
+    run: .ci/scripts/envoy.sh analyze "${category}"
+    archiveArtifacts: 'jenkins/envoy/*/logs/summary.log'

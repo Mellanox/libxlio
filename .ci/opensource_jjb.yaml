@@ -200,6 +200,63 @@
         script-path: ".ci/Jenkinsfile"
 
 - job-template:
+    name: "{jjb_proj}-envoy"
+    project-type: pipeline
+    folder: "{jjb_folder}"
+    properties:
+        - github:
+             url: "https://github.com/Mellanox/libxlio"
+        - build-discarder:
+            days-to-keep: 20
+            num-to-keep: 100
+        - inject:
+            keep-system-variables: true
+            properties-content: |
+              jjb_proj={jjb_proj}-envoy
+    description: Do NOT edit this job through the Web GUI !
+    concurrent: true
+    parameters:
+        - string:
+            name: sha1
+            default: 'vNext'
+            description: 'Commit to be checked, set by PR'
+        - bool:
+            name: "build_dockers"
+            default: false
+            description: "Rebuild docker containers. Check this box if .ci/dockerfiles/Dockerfile.ubuntu22.04 was changed"
+        - string:
+            name: "conf_file"
+            default: ".ci/pipeline/envoy_matrix_job.yaml"
+            description: "job config file. Do not change it"
+    triggers:
+        - github-pull-request:
+            cron: 'H/5 * * * *'
+            trigger-phrase: '.*\bbot:envoy:retest\b.*'
+            status-context: "xlio-test-envoy"
+            success-status: "[PASS]"
+            failure-status: "[FAIL]"
+            error-status:   "[FAIL]"
+            status-add-test-results: true
+            auth-id: 'svc-nbu-swx-media_GHPRB_ID'
+            org-list: ["Mellanox"]
+            white-list-target-branches:
+              - envoy_poc
+            allow-whitelist-orgs-as-admins: true
+            cancel-builds-on-update: true
+            status-url: "${{JENKINS_URL}}blue/organizations/jenkins/libxlio%2F{jjb_proj}-envoy/detail/{jjb_proj}-envoy/${{BUILD_NUMBER}}/pipeline"
+    pipeline-scm:
+        scm:
+            - git:
+                url: "{jjb_git}"
+                credentials-id: 'svc-nbu-swx-media_ssh_key'
+                branches: ['$sha1']
+                shallow-clone: false
+                refspec: "+refs/pull/*:refs/remotes/origin/pr/*"
+                browser: githubweb
+                browser-url: "{jjb_git}"
+        script-path: ".ci/Jenkinsfile"
+
+- job-template:
     name: "{jjb_proj}-chaos"
     project-type: pipeline
     folder: "{jjb_folder}"
@@ -252,4 +309,5 @@
     jobs:
         - "{jjb_proj}"
         - "{jjb_proj}-ultra-api"
+        - "{jjb_proj}-envoy"
         - "{jjb_proj}-chaos"
