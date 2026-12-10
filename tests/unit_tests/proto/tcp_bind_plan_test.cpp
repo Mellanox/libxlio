@@ -235,14 +235,28 @@ wire cmp(const wire &v, bool inverse = false)
         {num(NFTA_CMP_SREG, NFT_REG_1), num(NFTA_CMP_OP, inverse ? NFT_CMP_NEQ : NFT_CMP_EQ),
          attr(NFTA_CMP_DATA, attr(NFTA_DATA_VALUE, v))});
 }
+wire load_dport()
+{
+    return expression(
+        "payload",
+        {num(NFTA_PAYLOAD_BASE, NFT_PAYLOAD_TRANSPORT_HEADER), num(NFTA_PAYLOAD_DREG, NFT_REG_1),
+         num(NFTA_PAYLOAD_OFFSET, 2), num(NFTA_PAYLOAD_LEN, 2)});
+}
 wire dport(uint16_t port)
 {
     port = htons(port);
-    return joined({expression("payload",
-                              {num(NFTA_PAYLOAD_BASE, NFT_PAYLOAD_TRANSPORT_HEADER),
-                               num(NFTA_PAYLOAD_DREG, NFT_REG_1), num(NFTA_PAYLOAD_OFFSET, 2),
-                               num(NFTA_PAYLOAD_LEN, 2)}),
-                   cmp(raw(&port, sizeof(port)))});
+    return joined({load_dport(), cmp(raw(&port, sizeof(port)))});
+}
+wire dport_range(uint16_t first, uint16_t last)
+{
+    first = htons(first);
+    last = htons(last);
+    return joined(
+        {load_dport(),
+         expression("range",
+                    {num(NFTA_RANGE_SREG, NFT_REG_1), num(NFTA_RANGE_OP, NFT_RANGE_EQ),
+                     attr(NFTA_RANGE_FROM_DATA, attr(NFTA_DATA_VALUE, raw(&first, sizeof(first)))),
+                     attr(NFTA_RANGE_TO_DATA, attr(NFTA_DATA_VALUE, raw(&last, sizeof(last))))})});
 }
 wire tproxy(uint16_t port)
 {
@@ -287,6 +301,9 @@ public:
     // Encoded nftables rules for the test snapshot. A rule dump returns them in insertion
     // order so tests can exercise kernel rule precedence.
     std::vector<wire> rules;
+    // Attach the worker chain to prerouting at the same priority as the first chain.
+    // Tests can then check both possible hook orders in one nftables snapshot.
+    bool tied_hooks = false;
     // Makes the next and subsequent receives report MSG_TRUNC. Tests use this flag to verify
     // that discovery rejects incomplete datagrams.
     bool truncate = false;
@@ -332,18 +349,21 @@ public:
             add_reply(NFT_MSG_NEWTABLE,
                       joined({str(NFTA_TABLE_NAME, "mangle"), num(NFTA_TABLE_FLAGS, 0)}), true);
             break;
-        case NFT_MSG_GETCHAIN:
+        case NFT_MSG_GETCHAIN: {
+            const auto hook = joined({attr(NFTA_CHAIN_HOOK,
+                                           joined({num(NFTA_HOOK_HOOKNUM, NF_INET_PRE_ROUTING),
+                                                   num(NFTA_HOOK_PRIORITY, -150)})),
+                                      num(NFTA_CHAIN_POLICY, NF_ACCEPT)});
+            add_reply(
+                NFT_MSG_NEWCHAIN,
+                joined({str(NFTA_CHAIN_TABLE, "mangle"), str(NFTA_CHAIN_NAME, "prerouting"), hook}),
+                true);
             add_reply(NFT_MSG_NEWCHAIN,
-                      joined({str(NFTA_CHAIN_TABLE, "mangle"), str(NFTA_CHAIN_NAME, "prerouting"),
-                              attr(NFTA_CHAIN_HOOK,
-                                   joined({num(NFTA_HOOK_HOOKNUM, NF_INET_PRE_ROUTING),
-                                           num(NFTA_HOOK_PRIORITY, -150)})),
-                              num(NFTA_CHAIN_POLICY, NF_ACCEPT)}),
-                      true);
-            add_reply(NFT_MSG_NEWCHAIN,
-                      joined({str(NFTA_CHAIN_TABLE, "mangle"), str(NFTA_CHAIN_NAME, "worker")}),
+                      joined({str(NFTA_CHAIN_TABLE, "mangle"), str(NFTA_CHAIN_NAME, "worker"),
+                              tied_hooks ? hook : wire {}}),
                       true);
             break;
+        }
         case NFT_MSG_GETRULE:
             for (const auto &rule : rules) {
                 add_reply(NFT_MSG_NEWRULE, rule, true);
@@ -609,6 +629,93 @@ TEST(tcp_bind_discovery, disjoint_nft_and_legacy_matches_at_same_priority_are_pr
         return e.wire_port == 443 && e.target_port == 8443;
     }));
 }
+
+TEST(tcp_bind_discovery, tied_hooks_keep_the_all_port_rule_when_both_orders_agree)
+{
+    nft_fixture kernel;
+    kernel.tied_hooks = true;
+    for (const auto *chain : {"prerouting", "worker"}) {
+        kernel.add(chain, joined({dport(443), tproxy(8443)}));
+        kernel.add(chain, tproxy(15001));
+    }
+    const auto plan = discover_tcp_bind_plan(kernel);
+    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    ASSERT_EQ(2U, plan.entries.size());
+    std::map<uint16_t, uint16_t> owners;
+    for (const auto &entry : plan.entries) {
+        owners.emplace(entry.wire_port, entry.target_port);
+    }
+    const std::map<uint16_t, uint16_t> expected {{0, 15001}, {443, 8443}};
+    EXPECT_EQ(expected, owners);
+}
+
+TEST(tcp_bind_discovery, tied_hooks_cannot_widen_an_all_port_rule_across_a_disputed_port)
+{
+    nft_fixture kernel;
+    kernel.tied_hooks = true;
+    kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
+    kernel.add("prerouting", tproxy(15001));
+    kernel.add("worker", joined({dport(443), tproxy(9443)}));
+    kernel.add("worker", tproxy(15001));
+    const auto plan = discover_tcp_bind_plan(kernel);
+    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    EXPECT_FALSE(tcp_bind_fallback_allowed(plan, "sf-in", 443));
+    EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
+        return e.wire_port == 80 && e.target_port == 15001;
+    }));
+    EXPECT_FALSE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
+        return !e.wire_port || e.wire_port == 443;
+    }));
+}
+
+TEST(tcp_bind_discovery, tied_hooks_compact_equivalent_targets_from_different_rules)
+{
+    for (const auto *early_accept : {"worker", "prerouting"}) {
+        nft_fixture kernel;
+        kernel.tied_hooks = true;
+        kernel.add(early_accept, joined({dport_range(1000, 2000), verdict(NF_ACCEPT)}));
+        for (const auto *chain : {"prerouting", "worker"}) {
+            kernel.add(chain, joined({dport(443), tproxy(8443)}));
+            kernel.add(chain, tproxy(15001));
+        }
+        const auto plan = discover_tcp_bind_plan(kernel);
+        ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+        ASSERT_EQ(2U, plan.entries.size());
+        EXPECT_TRUE(std::any_of(
+            plan.entries.begin(), plan.entries.end(),
+            [](const tcp_bind_entry &e) { return e.wire_port == 0 && e.target_port == 15001; }));
+        EXPECT_TRUE(std::any_of(
+            plan.entries.begin(), plan.entries.end(),
+            [](const tcp_bind_entry &e) { return e.wire_port == 443 && e.target_port == 8443; }));
+    }
+}
+
+TEST(tcp_bind_discovery, plan_limit_cannot_publish_a_wildcard_without_its_exception)
+{
+    nft_fixture kernel;
+    kernel.legacy_error = 0;
+    kernel.add("prerouting", verdict(NF_ACCEPT));
+    auto append = [&](const char *source, uint16_t first, uint16_t last, uint16_t target) {
+        const size_t offset = kernel.blob.size();
+        kernel.append(first, last, target);
+        auto &ip = reinterpret_cast<xlio_ipt_entry *>(kernel.blob.data() + offset)->ip;
+        ip.src.s_addr = inet_addr(source);
+        ip.smsk.s_addr = htonl(0x80000000U);
+    };
+    // The lower half needs 4095 entries. Only one more entry fits for the upper half.
+    append("0.0.0.0", 1, 4095, 18000);
+    append("128.0.0.0", UINT16_MAX, UINT16_MAX, 8443);
+    append("128.0.0.0", 0, UINT16_MAX, 15001);
+    kernel.finish();
+    const auto plan = discover_tcp_bind_plan(kernel);
+    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
+        return e.wire_port == UINT16_MAX && e.target_port == 8443;
+    }));
+    EXPECT_FALSE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                             [](const tcp_bind_entry &e) { return e.wire_port == 0; }));
+}
+
 TEST(tcp_bind_discovery, conflicting_mixed_backend_owners_withhold_only_their_overlap)
 {
     nft_fixture kernel;

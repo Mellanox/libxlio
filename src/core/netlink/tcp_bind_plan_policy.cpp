@@ -138,43 +138,63 @@ struct cursor {
     const rule *owner = nullptr;
 };
 
-// Both Linux backends can register a prerouting hook at the same priority.
-// Keep only the packet regions that resolve to the same target in every order.
-auto entry_key(const tcp_bind_entry &e)
+struct terminal_match {
+    // Packets that reach the end of this path. The scanner keeps the port interval intact
+    // until it has compared the results of all possible hook orders.
+    region scope;
+    // Final TPROXY rule for these packets. A null pointer means that XLIO must leave them
+    // on the kernel path. Two orders can select different rules with the same target.
+    const rule *owner;
+};
+
+auto scope_key(const region &r)
 {
-    return std::tie(e.target_ip, e.target_port, e.ifname, e.src_network, e.src_prefix,
-                    e.dst_network, e.dst_prefix, e.wire_port);
+    return std::tie(r.iface, r.excluded_ifaces, r.src.lo, r.src.hi, r.dst.lo, r.dst.hi, r.ports.lo,
+                    r.ports.hi);
 }
 
-bool common_prefix(uint32_t &ip, uint8_t &bits, uint32_t other, uint8_t other_bits)
+bool same_target(const rule &a, const rule &b)
 {
-    const auto n = std::min(bits, other_bits);
-    const uint32_t mask = n ? htonl(UINT32_MAX << (32 - n)) : 0;
-    if ((ip & mask) != (other & mask)) {
+    return a.target_ip == b.target_ip && a.target_port == b.target_port;
+}
+
+bool matches_all_ports(const rule &r)
+{
+    return std::none_of(r.matches.begin(), r.matches.end(), [](const condition &c) {
+        return c.key == field::port && (c.invert || c.lo > 1 || c.hi < UINT16_MAX);
+    });
+}
+
+bool intersect(interval &a, const interval &b)
+{
+    a.lo = std::max(a.lo, b.lo);
+    a.hi = std::min(a.hi, b.hi);
+    return a.lo <= a.hi;
+}
+
+bool intersect(region &a, const region &b)
+{
+    if (!intersect(a.ports, b.ports) || !intersect(a.src, b.src) || !intersect(a.dst, b.dst) ||
+        (!a.iface.empty() && !b.iface.empty() && a.iface != b.iface)) {
         return false;
     }
-    if (bits < other_bits) {
-        ip = other;
-        bits = other_bits;
+    if (a.iface.empty() && b.iface.empty()) {
+        a.excluded_ifaces.insert(a.excluded_ifaces.end(), b.excluded_ifaces.begin(),
+                                 b.excluded_ifaces.end());
+        std::sort(a.excluded_ifaces.begin(), a.excluded_ifaces.end());
+        a.excluded_ifaces.erase(std::unique(a.excluded_ifaces.begin(), a.excluded_ifaces.end()),
+                                a.excluded_ifaces.end());
+    } else {
+        if (a.iface.empty()) {
+            a.iface = b.iface;
+        }
+        const auto &excluded = b.iface.empty() ? b.excluded_ifaces : a.excluded_ifaces;
+        if (std::find(excluded.begin(), excluded.end(), a.iface) != excluded.end()) {
+            return false;
+        }
+        a.excluded_ifaces.clear();
     }
     return true;
-}
-
-bool intersect(tcp_bind_entry &result, const tcp_bind_entry &b)
-{
-    if (result.target_ip != b.target_ip || result.target_port != b.target_port ||
-        (result.ifname != "*" && b.ifname != "*" && result.ifname != b.ifname) ||
-        (result.wire_port && b.wire_port && result.wire_port != b.wire_port)) {
-        return false;
-    }
-    if (result.ifname == "*") {
-        result.ifname = b.ifname;
-    }
-    if (!result.wire_port) {
-        result.wire_port = b.wire_port;
-    }
-    return common_prefix(result.src_network, result.src_prefix, b.src_network, b.src_prefix) &&
-        common_prefix(result.dst_network, result.dst_prefix, b.dst_network, b.dst_prefix);
 }
 
 void add_drop(tcp_bind_plan &plan, const tcp_bind_drop &drop)
@@ -197,61 +217,6 @@ void add_drop(tcp_bind_plan &plan, const tcp_bind_drop &drop)
     plan.drops.push_back(drop);
 }
 
-void common_outcome(tcp_bind_plan &first, tcp_bind_plan second)
-{
-    const auto less = [](const tcp_bind_entry &a, const tcp_bind_entry &b) {
-        return entry_key(a) < entry_key(b);
-    };
-    for (const auto &drop : second.drops) {
-        add_drop(first, drop);
-    }
-    std::sort(first.entries.begin(), first.entries.end(), less);
-    std::sort(second.entries.begin(), second.entries.end(), less);
-    if (second.status == tcp_bind_status::unsupported) {
-        first.status = second.status;
-        if (first.diagnostic != second.diagnostic) {
-            first.diagnostic += second.diagnostic;
-        }
-    }
-    if (first.entries.size() == second.entries.size() &&
-        std::equal(first.entries.begin(), first.entries.end(), second.entries.begin(),
-                   [](const tcp_bind_entry &a, const tcp_bind_entry &b) {
-                       return entry_key(a) == entry_key(b);
-                   })) {
-        return;
-    }
-    first.status = tcp_bind_status::unsupported;
-    first.diagnostic += "prerouting rules at equal priority produced different matches\n";
-    std::vector<tcp_bind_entry> safe;
-    if (first.entries.size() * second.entries.size() <= max_states) {
-        for (const auto &a : first.entries) {
-            for (const auto &b : second.entries) {
-                if (a.target_ip != b.target_ip || a.target_port != b.target_port) {
-                    continue;
-                }
-                auto common = a;
-                if (intersect(common, b)) {
-                    if (safe.size() == max_output) {
-                        first.entries.clear();
-                        return;
-                    }
-                    safe.push_back(std::move(common));
-                }
-            }
-        }
-    }
-    first.entries = std::move(safe);
-}
-
-struct terminal_match {
-    // Final packet region for one completed path. The compiler compares its interface,
-    // addresses, and ports before combining fixed-port exceptions.
-    region scope;
-    // TPROXY rule that owns this final region. Combining equivalent fragments clears redundant
-    // owners so the compiler emits the combined match once.
-    const rule *owner;
-};
-
 // Each terminal region is disjoint. A broad rule may replace its port fragments
 // only when higher-priority fixed redirects account for every missing wire port
 // on exactly the same address and interface scope. A drop, undecidable path,
@@ -262,7 +227,7 @@ void combine_fixed_exceptions(std::vector<terminal_match> &matches)
     std::map<address_scope, std::vector<terminal_match *>> groups;
     for (auto &m : matches) {
         const auto &s = m.scope;
-        if (s.excluded_ifaces.empty()) {
+        if (m.owner && s.excluded_ifaces.empty()) {
             groups[{s.src.lo, s.src.hi, s.dst.lo, s.dst.hi, s.iface}].push_back(&m);
         }
     }
@@ -274,7 +239,7 @@ void combine_fixed_exceptions(std::vector<terminal_match> &matches)
         std::sort(group.begin(), group.end(), [](const terminal_match *a, const terminal_match *b) {
             return a->scope.ports.lo < b->scope.ports.lo;
         });
-        terminal_match *background = nullptr;
+        const rule *range_owner = nullptr;
         unsigned next = 1U;
         for (auto *m : group) {
             const auto ports = m->scope.ports;
@@ -283,28 +248,30 @@ void combine_fixed_exceptions(std::vector<terminal_match> &matches)
                 break;
             }
             if (ports.lo < ports.hi) {
-                if (background && background->owner != m->owner) {
+                if (range_owner && !same_target(*range_owner, *m->owner)) {
                     next = 0;
                     break;
                 }
-                background = m;
+                range_owner = m->owner;
             }
             next = ports.hi + 1U;
         }
         // A zero target port selects the listener bound to each wire port. Keep the original
         // ranges so that listener cannot also claim a port assigned to an earlier redirect.
-        if (!background || !background->owner->target_port || next != UINT16_MAX + 1U ||
-            std::any_of(background->owner->matches.begin(), background->owner->matches.end(),
-                        [](const condition &c) {
-                            return c.key == field::port &&
-                                (c.invert || c.lo > 1 || c.hi < UINT16_MAX);
-                        }) ||
-            std::none_of(group.begin(), group.end(),
-                         [&](const terminal_match *m) { return m->owner != background->owner; })) {
+        if (!range_owner || !range_owner->target_port || next != UINT16_MAX + 1U) {
             continue;
         }
+        // Different hooks can name the same listener. Use an all-port rule for that target
+        // as the origin of the wildcard entry.
+        auto origin = std::find_if(group.begin(), group.end(), [&](const terminal_match *m) {
+            return same_target(*range_owner, *m->owner) && matches_all_ports(*m->owner);
+        });
+        if (origin == group.end()) {
+            continue;
+        }
+        auto *background = *origin;
         for (auto *m : group) {
-            if (m != background && m->owner == background->owner) {
+            if (m != background && same_target(*range_owner, *m->owner)) {
                 m->owner = nullptr;
             }
         }
@@ -325,14 +292,13 @@ class evaluator {
     // Paths that still need evaluation. The evaluator takes one path at a time and appends the
     // paths produced by a rule or chain transition.
     std::vector<cursor> pending;
-    // Completed capture paths saved for port reduction. The evaluator compares them before it
-    // emits the final fixed-port and all-port entries.
+    // Final packet regions for the hook order under evaluation. Comparison also needs regions
+    // that stay on the kernel path, since another order might redirect the same packets.
     std::vector<terminal_match> terminal;
-    // Enables combining port fragments when the hook order is unambiguous. Tied hooks need the
-    // original disjoint regions to compare their outcomes.
-    bool reduce_ports = false;
-    // Accumulated entries, DROP restrictions, and diagnostics for the current hook order. The
-    // evaluator returns this plan for comparison with other possible orders.
+    // True if prerouting hooks share a priority. Only these snapshots need to compare orders.
+    bool compare_orders = false;
+    // Accumulates DROP restrictions and diagnostics from every order. The evaluator adds
+    // the agreed capture entries after it compares the final regions.
     tcp_bind_plan result;
     // Number of evaluation steps charged to this hook order. The evaluator stops expanding
     // paths when it reaches its work limit.
@@ -345,6 +311,63 @@ class evaluator {
             result.diagnostic += why + "\n";
         }
     }
+    void record(region &scope, const rule *owner)
+    {
+        if (owner || compare_orders) {
+            require(terminal.size() < max_rules, "too many terminal prerouting regions");
+            if (compare_orders) {
+                std::sort(scope.excluded_ifaces.begin(), scope.excluded_ifaces.end());
+            }
+            terminal.push_back({std::move(scope), owner});
+        }
+    }
+    void common_outcome(std::vector<terminal_match> &proven)
+    {
+        const auto less = [](const terminal_match &a, const terminal_match &b) {
+            return scope_key(a.scope) < scope_key(b.scope);
+        };
+        std::sort(proven.begin(), proven.end(), less);
+        std::sort(terminal.begin(), terminal.end(), less);
+        auto compare_target = [&](terminal_match &a, const terminal_match &b) {
+            if (a.owner != b.owner && (!a.owner || !b.owner || !same_target(*a.owner, *b.owner))) {
+                a.owner = nullptr;
+                reject("prerouting rules at equal priority produced different matches");
+            }
+        };
+        if (proven.size() == terminal.size() &&
+            std::equal(proven.begin(), proven.end(), terminal.begin(),
+                       [](const terminal_match &a, const terminal_match &b) {
+                           return scope_key(a.scope) == scope_key(b.scope);
+                       })) {
+            for (size_t i = 0; i < proven.size(); ++i) {
+                compare_target(proven[i], terminal[i]);
+            }
+            return;
+        }
+
+        // The orders can split the same packets at different boundaries. Compare the target
+        // on each intersection before any port range becomes a wildcard or individual ports.
+        std::vector<terminal_match> common;
+        if (proven.size() * terminal.size() > max_states) {
+            reject("prerouting hook order comparison exceeds scanner limits");
+        } else {
+            for (const auto &a : proven) {
+                for (const auto &b : terminal) {
+                    auto part = a;
+                    if (intersect(part.scope, b.scope)) {
+                        if (common.size() == max_rules) {
+                            reject("too many common prerouting regions");
+                            proven.clear();
+                            return;
+                        }
+                        compare_target(part, b);
+                        common.push_back(std::move(part));
+                    }
+                }
+            }
+        }
+        proven.swap(common);
+    }
     bool budget()
     {
         if (++states <= max_states && pending.size() < max_rules) {
@@ -353,7 +376,6 @@ class evaluator {
         reject("prerouting expansion exceeds scanner limits");
         pending.clear();
         terminal.clear();
-        result.entries.clear();
         return false;
     }
     void emit(const region &r, const rule &owner)
@@ -387,18 +409,20 @@ class evaluator {
             }
         }
     }
-    void drop(const region &r)
+    void drop(region &r)
     {
         restricted = true;
         add_drop(result,
                  {r.iface.empty() ? "*" : r.iface, r.excluded_ifaces,
                   static_cast<uint16_t>(r.ports.lo), static_cast<uint16_t>(r.ports.hi)});
+        record(r, nullptr);
     }
 
     void route(cursor &at, const rule &r)
     {
         if (r.unknown || r.verdict == action::unsupported) {
             reject(r.location + ": unsupported reachable expression or target");
+            record(at.scope, nullptr);
             return;
         }
         if (r.verdict == action::capture) {
@@ -423,6 +447,7 @@ class evaluator {
                 std::any_of(at.stack.begin(), at.stack.end(),
                             [&](const frame &f) { return f.body == &body->second; })) {
                 reject(r.location + ": invalid or cyclic chain jump");
+                record(at.scope, nullptr);
                 return;
             }
             at.stack.push_back({&body->second, 0});
@@ -445,15 +470,7 @@ class evaluator {
     {
         if (at.stack.empty()) {
             if (at.hook == roots.size()) {
-                if (at.owner) {
-                    if (reduce_ports) {
-                        require(terminal.size() < max_rules,
-                                "too many terminal prerouting regions");
-                        terminal.push_back({std::move(at.scope), at.owner});
-                    } else {
-                        emit(at.scope, *at.owner);
-                    }
-                }
+                record(at.scope, at.owner);
                 return;
             }
             at.stack.push_back({roots[at.hook++], 0});
@@ -528,10 +545,9 @@ public:
             }
             ties.push_back(i);
         }
-        // Reconciliation of ambiguous hook orders compares disjoint selectors. Keep
-        // their original representation so a wildcard cannot hide a disputed port.
-        reduce_ports = ties.empty();
-        auto proven = run_order();
+        compare_orders = !ties.empty();
+        run_order();
+        auto proven = std::move(terminal);
         const auto original = roots;
         for (unsigned order = 1; order < (1U << ties.size()); ++order) {
             roots = original;
@@ -540,16 +556,27 @@ public:
                     std::swap(roots[ties[bit] - 1], roots[ties[bit]]);
                 }
             }
-            common_outcome(proven, run_order());
+            run_order();
+            common_outcome(proven);
         }
-        return proven;
+        combine_fixed_exceptions(proven);
+        // Emit fixed exceptions first. Each exception takes as many entries as its wildcard
+        // for the same address scope. If an exception cannot fit, its wildcard cannot fit later.
+        std::stable_partition(proven.begin(), proven.end(), [](const terminal_match &m) {
+            return m.scope.ports.lo == m.scope.ports.hi;
+        });
+        for (const auto &m : proven) {
+            if (m.owner) {
+                emit(m.scope, *m.owner);
+            }
+        }
+        return std::move(result);
     }
 
 private:
-    tcp_bind_plan run_order()
+    void run_order()
     {
-        result = tcp_bind_plan {};
-        result.status = tcp_bind_status::complete;
+        terminal.clear();
         states = 0;
         pending.emplace_back();
         while (!pending.empty() && budget()) {
@@ -557,16 +584,6 @@ private:
             pending.pop_back();
             step(std::move(at));
         }
-        if (reduce_ports) {
-            combine_fixed_exceptions(terminal);
-            for (const auto &m : terminal) {
-                if (m.owner) {
-                    emit(m.scope, *m.owner);
-                }
-            }
-            terminal.clear();
-        }
-        return std::move(result);
     }
 };
 } //namespace
