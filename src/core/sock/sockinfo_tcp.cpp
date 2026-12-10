@@ -3732,7 +3732,14 @@ int sockinfo_tcp::install_listen_rules(int orig_backlog)
     // sockets
     if (SYSCALL(listen, m_fd, orig_backlog)) {
         const int listen_errno = errno;
-        shutdown_rx();
+        if (should_use_threads_mode()) {
+            // The RSS children own the receive rules. Close them on their workers and
+            // discard this attempt's child list before the application can retry listen().
+            g_p_fd_collection->handle_listen_socket_close_worker_threads_mode(this);
+            destroy_listen_context();
+        } else {
+            shutdown_rx();
+        }
         m_sock_state = TCP_SOCK_LISTEN_READY;
         si_tcp_logdbg("orig_listen failed");
         errno = listen_errno;
