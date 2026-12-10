@@ -1014,7 +1014,7 @@ net_device_resources_t *sockinfo::create_nd_resources(const ip_addr &ip_local,
         m_rx_ring_map_lock.unlock();
         /* coverity[sleep] */
         try {
-            nd_resources.p_ring = nd_resources.p_ndv->reserve_ring(&reserved_key);
+            nd_resources.p_ring = nd_resources.p_ndv->reserve_ring(key);
         } catch (const std::bad_alloc &) {
             nd_resources.p_ring = nullptr;
         }
