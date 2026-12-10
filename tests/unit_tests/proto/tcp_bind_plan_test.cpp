@@ -84,7 +84,9 @@ public:
         return -1;
     }
 
-    void append(uint16_t port, uint16_t target)
+    void append(uint16_t port, uint16_t target) { append(port, port, target); }
+
+    void append(uint16_t first_port, uint16_t last_port, uint16_t target)
     {
         const auto match_size = xt_aligned_size(sizeof(xt_entry_match) + sizeof(xt_tcp));
         const auto target_size =
@@ -102,7 +104,8 @@ public:
         m->u.match_size = match_size;
         auto *tcp = reinterpret_cast<xt_tcp *>(m->data);
         tcp->spts[1] = UINT16_MAX;
-        tcp->dpts[0] = tcp->dpts[1] = port;
+        tcp->dpts[0] = first_port;
+        tcp->dpts[1] = last_port;
         auto *t = xlio_ipt_get_target(e);
         strcpy(t->u.user.name, "TPROXY");
         t->u.user.revision = 1;
@@ -698,20 +701,11 @@ TEST(tcp_bind_discovery, native_and_legacy_fixed_exception_then_all_ports)
         nft.add("prerouting", fixed_first ? tproxy(15001) : fixed);
 
         table_fixture legacy;
-        auto append_any = [&] {
-            size_t off = legacy.blob.size();
-            legacy.append(1, 15001);
-            auto *e = reinterpret_cast<xlio_ipt_entry *>(legacy.blob.data() + off);
-            auto *m = reinterpret_cast<xt_entry_match *>(e->elems);
-            auto *tcp = reinterpret_cast<xt_tcp *>(m->data);
-            tcp->dpts[0] = 0;
-            tcp->dpts[1] = UINT16_MAX;
-        };
         if (fixed_first) {
             legacy.append(443, 8443);
-            append_any();
+            legacy.append(0, UINT16_MAX, 15001);
         } else {
-            append_any();
+            legacy.append(0, UINT16_MAX, 15001);
             legacy.append(443, 8443);
         }
         legacy.finish();
@@ -730,6 +724,54 @@ TEST(tcp_bind_discovery, native_and_legacy_fixed_exception_then_all_ports)
                                   }));
         }
     }
+}
+
+TEST(tcp_bind_discovery, port_preserving_redirect_excludes_an_earlier_fixed_port)
+{
+    nft_fixture nft;
+    nft.add("prerouting", joined({dport(443), tproxy(8443)}));
+    nft.add("prerouting", tproxy(0));
+    table_fixture legacy;
+    legacy.append(443, 8443);
+    legacy.append(0, UINT16_MAX, 0);
+    legacy.finish();
+
+    for (auto *api : std::vector<kernel_table_api *> {&nft, &legacy}) {
+        const auto plan = discover_tcp_bind_plan(*api);
+        auto wire_ports_for = [&](uint16_t listen_port) {
+            std::vector<uint16_t> ports;
+            for (const auto &entry : plan.entries) {
+                uint16_t wire_port;
+                if (tcp_bind_wire_port(entry, plan, INADDR_ANY, listen_port, wire_port)) {
+                    ports.push_back(wire_port);
+                }
+            }
+            return ports;
+        };
+        EXPECT_TRUE(wire_ports_for(443).empty());
+        EXPECT_EQ(std::vector<uint16_t> {443}, wire_ports_for(8443));
+        EXPECT_EQ(std::vector<uint16_t> {442}, wire_ports_for(442));
+        // The range from 444 through 65535 exceeds the plan limit. It stays on the kernel path.
+        EXPECT_TRUE(wire_ports_for(444).empty());
+        EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+        EXPECT_NE(std::string::npos,
+                  plan.diagnostic.find("match expansion exceeds scanner limits"));
+        EXPECT_FALSE(tcp_bind_fallback_allowed(plan, "sf-in", 444));
+    }
+}
+
+TEST(tcp_bind_discovery, standalone_port_preserving_redirect_covers_all_ports)
+{
+    nft_fixture nft;
+    nft.add("prerouting", tproxy(0));
+    const auto plan = discover_tcp_bind_plan(nft);
+    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    ASSERT_EQ(1U, plan.entries.size());
+    EXPECT_EQ(0U, plan.entries.front().wire_port);
+    EXPECT_EQ(0U, plan.entries.front().target_port);
+    uint16_t wire_port;
+    ASSERT_TRUE(tcp_bind_wire_port(plan.entries.front(), plan, INADDR_ANY, 443, wire_port));
+    EXPECT_EQ(443U, wire_port);
 }
 
 TEST(tcp_bind_discovery, multiple_fixed_exceptions_share_the_exact_fallback_scope)

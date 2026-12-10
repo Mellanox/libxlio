@@ -291,7 +291,9 @@ void combine_fixed_exceptions(std::vector<terminal_match> &matches)
             }
             next = ports.hi + 1U;
         }
-        if (!background || next != UINT16_MAX + 1U ||
+        // A zero target port selects the listener bound to each wire port. Keep the original
+        // ranges so that listener cannot also claim a port assigned to an earlier redirect.
+        if (!background || !background->owner->target_port || next != UINT16_MAX + 1U ||
             std::any_of(background->owner->matches.begin(), background->owner->matches.end(),
                         [](const condition &c) {
                             return c.key == field::port &&
