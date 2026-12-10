@@ -1793,10 +1793,13 @@ bool sockinfo::validate_and_convert_mapped_ipv4(sock_addr &sock) const
 
 bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, bool ip_transparent)
 {
+    bool is_nginx = false;
+#if defined(DEFINED_NGINX)
+    is_nginx = safe_mce_sys().app.type == APP_NGINX;
+#endif
     if ((!ip_transparent && m_ring_alloc_logic_rx.is_logic_support_migration()) ||
         !safe_mce_sys().tcp_transparent_enable || m_bound.get_sa_family() != AF_INET ||
-        safe_mce_sys().tcp_2t_rules || safe_mce_sys().worker_threads ||
-        safe_mce_sys().app.type == APP_NGINX) {
+        safe_mce_sys().tcp_2t_rules || safe_mce_sys().worker_threads || is_nginx) {
         return attach_as_uc_receiver(ROLE_TCP_SERVER);
     }
 

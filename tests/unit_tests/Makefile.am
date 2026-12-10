@@ -103,6 +103,7 @@ unit_tests_SOURCES = \
 	proto/tcp_bind_plan_cache_test.cpp \
 	$(top_srcdir)/src/core/proto/tcp_bind_plan_cache.cpp \
 	$(top_srcdir)/src/core/netlink/tcp_bind_plan_discovery.cpp \
+	$(top_srcdir)/src/core/netlink/tcp_bind_plan_ipt.c \
 	$(top_srcdir)/src/core/netlink/tcp_bind_plan_legacy.cpp \
 	$(top_srcdir)/src/core/netlink/tcp_bind_plan_nft.cpp \
 	$(top_srcdir)/src/core/netlink/tcp_bind_plan_policy.cpp \

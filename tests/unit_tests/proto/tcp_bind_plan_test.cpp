@@ -3,6 +3,7 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
+#include "core/netlink/tcp_bind_plan_ipt.h"
 #include "core/netlink/tcp_bind_plan_discovery.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -13,16 +14,27 @@
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/xt_TPROXY.h>
 #include <linux/netfilter/xt_tcpudp.h>
-#include <linux/netfilter_ipv4/ip_tables.h>
 #include <linux/netlink.h>
 #include <map>
 
 namespace {
+xt_entry_target *xlio_ipt_get_target(xlio_ipt_entry *entry)
+{
+    return reinterpret_cast<xt_entry_target *>(reinterpret_cast<unsigned char *>(entry) +
+                                               entry->target_offset);
+}
+
+constexpr size_t xt_aligned_size(size_t size)
+{
+    constexpr size_t mask = alignof(_xt_align) - 1;
+    return (size + mask) & ~mask;
+}
+
 class table_fixture : public kernel_table_api {
 public:
     // Legacy mangle table metadata returned by IPT_SO_GET_INFO. The fixture updates the rule
     // count, offsets, and table size as it constructs the test input.
-    ipt_getinfo info = {};
+    xlio_ipt_getinfo info = {};
     // Packed legacy entries returned by IPT_SO_GET_ENTRIES. Tests can change individual bytes
     // to exercise the production decoder and its validation checks.
     std::vector<unsigned char> blob;
@@ -60,12 +72,12 @@ public:
             errno = legacy_error;
             return -1;
         }
-        if (name == IPT_SO_GET_INFO && *len == sizeof(info)) {
+        if (name == XLIO_IPT_SO_GET_INFO && *len == sizeof(info)) {
             memcpy(data, &info, sizeof(info));
             return 0;
         }
-        if (name == IPT_SO_GET_ENTRIES && *len == sizeof(ipt_get_entries) + blob.size()) {
-            memcpy(static_cast<ipt_get_entries *>(data)->entrytable, blob.data(), blob.size());
+        if (name == XLIO_IPT_SO_GET_ENTRIES && *len == sizeof(xlio_ipt_get_entries) + blob.size()) {
+            memcpy(static_cast<xlio_ipt_get_entries *>(data)->entrytable, blob.data(), blob.size());
             return 0;
         }
         errno = EINVAL;
@@ -74,12 +86,12 @@ public:
 
     void append(uint16_t port, uint16_t target)
     {
-        const auto match_size = XT_ALIGN(sizeof(xt_entry_match) + sizeof(xt_tcp));
+        const auto match_size = xt_aligned_size(sizeof(xt_entry_match) + sizeof(xt_tcp));
         const auto target_size =
-            XT_ALIGN(sizeof(xt_entry_target) + sizeof(xt_tproxy_target_info_v1));
+            xt_aligned_size(sizeof(xt_entry_target) + sizeof(xt_tproxy_target_info_v1));
         const auto base = blob.size();
-        blob.resize(base + sizeof(ipt_entry) + match_size + target_size);
-        auto *e = reinterpret_cast<ipt_entry *>(blob.data() + base);
+        blob.resize(base + sizeof(xlio_ipt_entry) + match_size + target_size);
+        auto *e = reinterpret_cast<xlio_ipt_entry *>(blob.data() + base);
         e->ip.proto = IPPROTO_TCP;
         e->ip.src.s_addr = inet_addr("198.51.100.0");
         e->ip.smsk.s_addr = htonl(0xffffff00U);
@@ -91,7 +103,7 @@ public:
         auto *tcp = reinterpret_cast<xt_tcp *>(m->data);
         tcp->spts[1] = UINT16_MAX;
         tcp->dpts[0] = tcp->dpts[1] = port;
-        auto *t = ipt_get_target(e);
+        auto *t = xlio_ipt_get_target(e);
         strcpy(t->u.user.name, "TPROXY");
         t->u.user.revision = 1;
         t->u.target_size = target_size;
@@ -104,13 +116,13 @@ public:
         strcpy(info.name, "mangle");
         info.valid_hooks = 1 << NF_INET_PRE_ROUTING;
         const auto base = blob.size();
-        const auto size = sizeof(ipt_entry) + XT_ALIGN(sizeof(xt_standard_target));
+        const auto size = sizeof(xlio_ipt_entry) + xt_aligned_size(sizeof(xt_standard_target));
         blob.resize(base + size);
-        auto *e = reinterpret_cast<ipt_entry *>(blob.data() + base);
+        auto *e = reinterpret_cast<xlio_ipt_entry *>(blob.data() + base);
         e->next_offset = size;
         e->target_offset = sizeof(*e);
-        auto *t = reinterpret_cast<xt_standard_target *>(ipt_get_target(e));
-        t->target.u.target_size = XT_ALIGN(sizeof(*t));
+        auto *t = reinterpret_cast<xt_standard_target *>(xlio_ipt_get_target(e));
+        t->target.u.target_size = xt_aligned_size(sizeof(*t));
         t->verdict = -NF_ACCEPT - 1;
         info.underflow[NF_INET_PRE_ROUTING] = base;
         info.size = blob.size();
@@ -141,7 +153,7 @@ TEST(tcp_bind_discovery, sparse_legacy_interface_masks_never_become_wildcards)
         table_fixture kernel;
         kernel.append(443, 8443);
         kernel.finish();
-        auto &ip = reinterpret_cast<ipt_entry *>(kernel.blob.data())->ip;
+        auto &ip = reinterpret_cast<xlio_ipt_entry *>(kernel.blob.data())->ip;
         auto *mask = input ? ip.iniface_mask : ip.outiface_mask;
         mask[2] = 0xff;
         auto plan = discover_tcp_bind_plan(kernel);
@@ -481,7 +493,7 @@ TEST(tcp_bind_discovery, truncated_nft_dump_and_broken_legacy_offsets_fail_close
     table_fixture legacy;
     legacy.append(443, 8443);
     legacy.finish();
-    reinterpret_cast<ipt_entry *>(legacy.blob.data())->next_offset = 1;
+    reinterpret_cast<xlio_ipt_entry *>(legacy.blob.data())->next_offset = 1;
     auto bad = discover_tcp_bind_plan(legacy);
     EXPECT_EQ(tcp_bind_status::failed, bad.status);
     EXPECT_TRUE(bad.entries.empty());
@@ -502,33 +514,33 @@ TEST(tcp_bind_discovery, legacy_user_chain_inherits_interface_and_excluded_desti
 {
     table_fixture kernel;
     // The base chain jumps to a user chain containing a single port-443 target.
-    const size_t step = sizeof(ipt_entry) + XT_ALIGN(sizeof(xt_standard_target));
+    const size_t step = sizeof(xlio_ipt_entry) + xt_aligned_size(sizeof(xt_standard_target));
     kernel.blob.resize(step);
-    auto *e = reinterpret_cast<ipt_entry *>(kernel.blob.data());
-    e->target_offset = sizeof(ipt_entry);
+    auto *e = reinterpret_cast<xlio_ipt_entry *>(kernel.blob.data());
+    e->target_offset = sizeof(xlio_ipt_entry);
     e->next_offset = step;
     strcpy(e->ip.iniface, "sf-in");
     memset(e->ip.iniface_mask, 0xff, strlen(e->ip.iniface) + 1);
     e->ip.dst.s_addr = inet_addr("192.0.2.1");
     e->ip.dmsk.s_addr = UINT32_MAX;
-    e->ip.invflags = IPT_INV_DSTIP;
-    ipt_get_target(e)->u.target_size = XT_ALIGN(sizeof(xt_standard_target));
+    e->ip.invflags = XLIO_IPT_INV_DSTIP;
+    xlio_ipt_get_target(e)->u.target_size = xt_aligned_size(sizeof(xt_standard_target));
     ++kernel.info.num_entries;
     kernel.finish();
 
     const auto pos = kernel.blob.size();
-    const auto marker_len = sizeof(ipt_entry) + XT_ALIGN(sizeof(xt_error_target));
+    const auto marker_len = sizeof(xlio_ipt_entry) + xt_aligned_size(sizeof(xt_error_target));
     kernel.blob.resize(pos + marker_len);
-    e = reinterpret_cast<ipt_entry *>(kernel.blob.data() + pos);
+    e = reinterpret_cast<xlio_ipt_entry *>(kernel.blob.data() + pos);
     e->target_offset = sizeof(*e);
     e->next_offset = marker_len;
-    auto *marker = reinterpret_cast<xt_error_target *>(ipt_get_target(e));
-    marker->target.u.target_size = XT_ALIGN(sizeof(*marker));
+    auto *marker = reinterpret_cast<xt_error_target *>(xlio_ipt_get_target(e));
+    marker->target.u.target_size = xt_aligned_size(sizeof(*marker));
     strcpy(marker->target.u.user.name, XT_ERROR_TARGET);
     strcpy(marker->errorname, "worker");
     ++kernel.info.num_entries;
-    e = reinterpret_cast<ipt_entry *>(kernel.blob.data());
-    reinterpret_cast<xt_standard_target *>(ipt_get_target(e))->verdict = kernel.blob.size();
+    e = reinterpret_cast<xlio_ipt_entry *>(kernel.blob.data());
+    reinterpret_cast<xt_standard_target *>(xlio_ipt_get_target(e))->verdict = kernel.blob.size();
     kernel.append(443, 8443);
     kernel.info.size = kernel.blob.size();
 
@@ -689,7 +701,7 @@ TEST(tcp_bind_discovery, native_and_legacy_fixed_exception_then_all_ports)
         auto append_any = [&] {
             size_t off = legacy.blob.size();
             legacy.append(1, 15001);
-            auto *e = reinterpret_cast<ipt_entry *>(legacy.blob.data() + off);
+            auto *e = reinterpret_cast<xlio_ipt_entry *>(legacy.blob.data() + off);
             auto *m = reinterpret_cast<xt_entry_match *>(e->elems);
             auto *tcp = reinterpret_cast<xt_tcp *>(m->data);
             tcp->dpts[0] = 0;

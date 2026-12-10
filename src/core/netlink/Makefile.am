@@ -11,6 +11,8 @@ libnetlink_la_SOURCES = \
 	tcp_bind_plan_discovery.cpp \
 	tcp_bind_plan_policy.h \
 	tcp_bind_plan_policy.cpp \
+	tcp_bind_plan_ipt.h \
+	tcp_bind_plan_ipt.c \
 	tcp_bind_plan_legacy.cpp \
 	tcp_bind_plan_nft.cpp \
 	neigh_info.cpp \

@@ -73,7 +73,7 @@ tcp_bind_plan discover_tcp_bind_plan(kernel_table_api &api)
                 try {
                     operation();
                     return true;
-                } catch (const read_error &e) {
+                } catch (const bind_discovery::read_error &e) {
                     if (e.code == EAGAIN) {
                         retry = true;
                     }

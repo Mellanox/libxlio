@@ -3,6 +3,7 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
+#include "tcp_bind_plan_ipt.h"
 #include "tcp_bind_plan_policy.h"
 #include <arpa/inet.h>
 #include <algorithm>
@@ -11,10 +12,15 @@
 #include <linux/netfilter/xt_comment.h>
 #include <linux/netfilter/xt_iprange.h>
 #include <linux/netfilter/xt_tcpudp.h>
-#include <linux/netfilter_ipv4/ip_tables.h>
 
 namespace bind_discovery {
 namespace {
+// The kernel uses _xt_align to set the alignment of xtables entries and matches.
+bool is_xt_aligned(size_t size)
+{
+    return size % alignof(_xt_align) == 0;
+}
+
 template <typename T> T structure(const void *data, size_t len)
 {
     require(len >= sizeof(T), "truncated xtables structure");
@@ -55,28 +61,30 @@ void in_device(rule &r, const char *name, const unsigned char *mask, bool invers
     }
 }
 
-void decode_entry(rule &r, const ipt_entry &e)
+void decode_entry(rule &r, const xlio_ipt_entry &e)
 {
     const auto &ip = e.ip;
-    if (ip.proto && ((ip.proto != IPPROTO_TCP) != !!(ip.invflags & IPT_INV_PROTO))) {
+    if (ip.proto && ((ip.proto != IPPROTO_TCP) != !!(ip.invflags & XLIO_IPT_INV_PROTO))) {
         r.skip = true;
     }
     if (ip.flags ||
-        (ip.invflags & ~(IPT_INV_VIA_IN | IPT_INV_SRCIP | IPT_INV_DSTIP | IPT_INV_PROTO)) ||
+        (ip.invflags &
+         ~(XLIO_IPT_INV_VIA_IN | XLIO_IPT_INV_SRCIP | XLIO_IPT_INV_DSTIP | XLIO_IPT_INV_PROTO)) ||
         has_interface_mask(ip.outiface_mask)) {
         r.unknown = true;
     }
-    append_address(r, field::source, ip.src.s_addr, ip.smsk.s_addr, ip.invflags & IPT_INV_SRCIP);
+    append_address(r, field::source, ip.src.s_addr, ip.smsk.s_addr,
+                   ip.invflags & XLIO_IPT_INV_SRCIP);
     append_address(r, field::destination, ip.dst.s_addr, ip.dmsk.s_addr,
-                   ip.invflags & IPT_INV_DSTIP);
-    in_device(r, ip.iniface, ip.iniface_mask, ip.invflags & IPT_INV_VIA_IN);
+                   ip.invflags & XLIO_IPT_INV_DSTIP);
+    in_device(r, ip.iniface, ip.iniface_mask, ip.invflags & XLIO_IPT_INV_VIA_IN);
     const auto *bytes = reinterpret_cast<const uint8_t *>(&e);
-    size_t pos = sizeof(ipt_entry);
+    size_t pos = sizeof(xlio_ipt_entry);
     while (pos < e.target_offset) {
         require(e.target_offset - pos >= sizeof(xt_entry_match), "truncated xtables match header");
         const auto &m = *reinterpret_cast<const xt_entry_match *>(bytes + pos);
         const size_t len = m.u.match_size;
-        require(len >= sizeof(m) && len <= e.target_offset - pos && len == XT_ALIGN(len),
+        require(len >= sizeof(m) && len <= e.target_offset - pos && is_xt_aligned(len),
                 "invalid xtables match size");
         xt_match(r, name_of(m.u.user.name, sizeof(m.u.user.name)), m.u.user.revision, m.data,
                  len - sizeof(m));
@@ -108,7 +116,7 @@ void decode_entry(rule &r, const ipt_entry &e)
     }
 }
 
-void decode(const ipt_getinfo &info, const uint8_t *bytes, chains &out)
+void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
 {
     std::map<size_t, std::string> starts;
     std::map<size_t, size_t> ends;
@@ -126,11 +134,11 @@ void decode(const ipt_getinfo &info, const uint8_t *bytes, chains &out)
     std::string name;
     size_t n = 0;
     for (size_t pos = 0; pos < info.size; ++n) {
-        require(info.size - pos >= sizeof(ipt_entry), "truncated xtables entry");
-        const auto &e = *reinterpret_cast<const ipt_entry *>(bytes + pos);
-        require(e.target_offset >= sizeof(e) && e.target_offset == XT_ALIGN(e.target_offset) &&
+        require(info.size - pos >= sizeof(xlio_ipt_entry), "truncated xtables entry");
+        const auto &e = *reinterpret_cast<const xlio_ipt_entry *>(bytes + pos);
+        require(e.target_offset >= sizeof(e) && is_xt_aligned(e.target_offset) &&
                     e.next_offset >= e.target_offset + sizeof(xt_entry_target) &&
-                    e.next_offset <= info.size - pos && e.next_offset == XT_ALIGN(e.next_offset),
+                    e.next_offset <= info.size - pos && is_xt_aligned(e.next_offset),
                 "invalid xtables entry offsets");
         const auto &t = *reinterpret_cast<const xt_entry_target *>(bytes + pos + e.target_offset);
         const size_t len = e.next_offset - e.target_offset;
@@ -247,10 +255,10 @@ void read_legacy(kernel_table_api &api, chains &out)
 {
     table_socket sock(api, AF_INET, SOCK_DGRAM, 0);
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
-        ipt_getinfo info {};
+        xlio_ipt_getinfo info {};
         strcpy(info.name, "mangle");
         socklen_t len = sizeof(info);
-        if (api.getsockopt(sock.fd, IPPROTO_IP, IPT_SO_GET_INFO, &info, &len) < 0) {
+        if (api.getsockopt(sock.fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &info, &len) < 0) {
             if (absent(errno)) {
                 return;
             }
@@ -258,22 +266,22 @@ void read_legacy(kernel_table_api &api, chains &out)
         }
         require(len == sizeof(info) && info.size <= max_dump_bytes && info.num_entries <= max_rules,
                 "invalid xtables table metadata");
-        std::vector<uint8_t> blob(sizeof(ipt_get_entries) + info.size);
-        auto *dump = reinterpret_cast<ipt_get_entries *>(blob.data());
+        std::vector<uint8_t> blob(sizeof(xlio_ipt_get_entries) + info.size);
+        auto *dump = reinterpret_cast<xlio_ipt_get_entries *>(blob.data());
         strcpy(dump->name, "mangle");
         dump->size = info.size;
         len = blob.size();
-        if (api.getsockopt(sock.fd, IPPROTO_IP, IPT_SO_GET_ENTRIES, dump, &len) < 0) {
+        if (api.getsockopt(sock.fd, IPPROTO_IP, XLIO_IPT_SO_GET_ENTRIES, dump, &len) < 0) {
             if (errno == EAGAIN) {
                 continue;
             }
             throw read_error("IPT_SO_GET_ENTRIES", errno);
         }
         require(len == blob.size() && dump->size == info.size, "truncated xtables entry table");
-        ipt_getinfo after {};
+        xlio_ipt_getinfo after {};
         strcpy(after.name, "mangle");
         len = sizeof(after);
-        if (api.getsockopt(sock.fd, IPPROTO_IP, IPT_SO_GET_INFO, &after, &len) < 0) {
+        if (api.getsockopt(sock.fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &after, &len) < 0) {
             throw read_error("rechecking xtables metadata", errno);
         }
         if (len != sizeof(after) || memcmp(&info, &after, sizeof(info))) {
