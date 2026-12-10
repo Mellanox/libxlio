@@ -46,6 +46,19 @@ bool matches_prefix(in_addr_t address, in_addr_t network, uint8_t length)
 }
 } //namespace
 
+void tcp_syn_admission::log_pending_attach_failure(const flow_tuple &flow, int child_fd,
+                                                   const char *reason,
+                                                   const void *other_rx_ring) const
+{
+    vlog_printf(VLOG_DEBUG,
+                "capture-pending-attach-failed reason=%s client=%s original=%s listener_fd=%d "
+                "child_fd=%d ifindex=%d worker=%d registration=%lu rule_port=%u priority=%u "
+                "rx_ring=%p other_rx_ring=%p\n",
+                reason, peer(flow).c_str(), service(flow).c_str(), listener->get_fd(), child_fd,
+                ring->get_if_index(), worker, registration, ntohs(destination.get_in_port()),
+                scope.priority, static_cast<void *>(ring), other_rx_ring);
+}
+
 const tcp_syn_admission *tcp_listener_rfs::select(const mem_buf_desc_t *packet) const
 {
     for (const auto &r : registrations) {
@@ -543,6 +556,7 @@ bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
     flow_spec_4t_key_ipv4 exact(flow.get_dst_ip(), flow.get_src_ip(), flow.get_dst_port(),
                                 flow.get_src_port());
     if (map.count(exact)) {
+        admission.log_pending_attach_failure(flow, child->get_fd(), "exact-flow-exists");
         return false;
     }
     const auto &logical_ip = admission.additional ? ip_address::any_addr() : admission.local_if;
@@ -555,27 +569,34 @@ bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
                          return r.registration == admission.registration &&
                              r.listener == admission.listener;
                      })) {
+        admission.log_pending_attach_failure(flow, child->get_fd(),
+                                             "listener-registration-missing");
         return false;
     }
     auto &inner = m_tcp_dst_port_attach_map.at(admission.scope);
     auto &physical = inner.at(admission.destination);
     flow_tuple admitted(admission.destination.get_ip_addr(), port, ip_address::any_addr(), 0,
                         PROTO_TCP, AF_INET);
+    const char *allocation_failure = "rule-filter-allocation";
     try {
         std::unique_ptr<rfs_rule_filter> filter(
             new rfs_rule_filter(inner, admission.destination, admitted));
+        allocation_failure = "child-dispatch-allocation";
         std::unique_ptr<tcp_child_rfs> child_rfs(
             new tcp_child_rfs(flow, std::move(filter), admission, child));
         ++physical.counter;
         vlog_printf(VLOG_DEBUG, "tcp-filter-acquire rule=%p priority=%u references=%d\n",
                     physical.rfs_rule_holder, admission.scope.priority, physical.counter);
         // A failed insertion destroys child_rfs, balancing the same hardware reference.
+        allocation_failure = "ring-flow-map-allocation";
         auto inserted = map.emplace(exact, nullptr);
         if (!inserted.second) {
+            admission.log_pending_attach_failure(flow, child->get_fd(), "exact-flow-exists");
             return false;
         }
         inserted.first->second = child_rfs.release();
     } catch (const std::bad_alloc &) {
+        admission.log_pending_attach_failure(flow, child->get_fd(), allocation_failure);
         return false;
     }
     if (admission.additional) {

@@ -11,6 +11,7 @@
 #include <tuple>
 #include <string>
 
+class flow_tuple;
 class ring_slave;
 class sockinfo_tcp;
 class rfs_rule;
@@ -138,5 +139,10 @@ struct tcp_syn_admission {
     // True for a bind plan or automatic fallback registration. Admission then requires a
     // fresh SYN and a transparent listener. A local bind uses ordinary listener admission.
     bool additional;
+
+    // If the device reservation selected a different ring, record its address as well.
+    // Two receive rings can use the same interface index.
+    void log_pending_attach_failure(const flow_tuple &flow, int child_fd, const char *reason,
+                                    const void *other_rx_ring = nullptr) const;
 };
 #endif

@@ -1942,22 +1942,30 @@ bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, bool ip_transpare
 
 bool sockinfo::attach_tcp_pending(sockinfo_tcp *child, const tcp_syn_admission &admission)
 {
+    flow_tuple_with_local_if flow(m_bound.get_ip_addr(), m_bound.get_in_port(),
+                                  m_connected.get_ip_addr(), m_connected.get_in_port(), PROTO_TCP,
+                                  AF_INET, admission.local_if);
     ip_addr local(admission.local_if, AF_INET);
     auto *resources =
         create_nd_resources(local, admission.listener->m_ring_alloc_logic_rx.get_key());
     if (!resources) {
+        admission.log_pending_attach_failure(flow, child->get_fd(), "device-reservation-failed");
         return false;
     }
-    flow_tuple_with_local_if flow(m_bound.get_ip_addr(), m_bound.get_in_port(),
-                                  m_connected.get_ip_addr(), m_connected.get_in_port(), PROTO_TCP,
-                                  AF_INET, admission.local_if);
     bool inserted = false;
     if (resources->p_ring == admission.ring) {
         try {
             inserted = m_rx_flow_map.emplace(flow, admission.ring).second;
+            if (!inserted) {
+                admission.log_pending_attach_failure(flow, child->get_fd(), "socket-flow-exists");
+            }
         } catch (const std::bad_alloc &) {
-            // The only acquisition for this child so far is its device reservation.
+            admission.log_pending_attach_failure(flow, child->get_fd(),
+                                                 "socket-flow-map-allocation");
         }
+    } else {
+        admission.log_pending_attach_failure(flow, child->get_fd(), "receive-ring-mismatch",
+                                             resources->p_ring);
     }
     if (inserted) {
         unlock_rx_q();
