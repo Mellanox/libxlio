@@ -301,22 +301,9 @@ static void write_tcp_bind_plan(FILE *f)
         fprintf(f, "\ntcp_bind_plan_source: awaiting first transparent listen\n");
         return;
     }
-    const char *status = "failed";
-    switch (plan->status) {
-    case tcp_bind_status::complete:
-        status = "complete";
-        break;
-    case tcp_bind_status::denied:
-        status = "denied";
-        break;
-    case tcp_bind_status::unsupported:
-        status = "unsupported";
-        break;
-    case tcp_bind_status::failed:
-        break;
-    }
     fprintf(f, "\ntcp_bind_plan_source: %s\ntcp_bind_plan_status: %s\ntcp_bind_plan_entries: %zu\n",
-            plan->manual ? "manual" : "kernel", status, plan->entries.size());
+            plan->manual ? "manual" : "kernel", tcp_bind_status_name(plan->status),
+            plan->entries.size());
     if (!plan->diagnostic.empty()) {
         fprintf(f, "tcp_bind_plan_diagnostic: %s\n", plan->diagnostic.c_str());
     }

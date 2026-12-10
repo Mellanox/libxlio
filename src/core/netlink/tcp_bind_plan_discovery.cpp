@@ -119,6 +119,7 @@ tcp_bind_plan discover_tcp_bind_plan(kernel_table_api &api)
                     result.status = tcp_bind_status::unsupported;
                     result.diagnostic +=
                         "could not reconcile the visible policy with the denied backend\n";
+                    result.diagnostic += observed.diagnostic;
                 }
             }
             return result;

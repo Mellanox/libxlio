@@ -128,7 +128,11 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
         const auto begin = info.hook_entry[hook], end = info.underflow[hook];
         require(begin <= end && end < info.size && starts.count(begin) == 0,
                 "invalid xtables hook bounds");
-        starts[begin] = "legacy/mangle/hook" + std::to_string(hook);
+        static const char *const hook_names[] = {"PREROUTING", "INPUT", "FORWARD", "OUTPUT",
+                                                 "POSTROUTING"};
+        static_assert(sizeof(hook_names) / sizeof(hook_names[0]) == NF_INET_NUMHOOKS,
+                      "Name each IPv4 netfilter hook");
+        starts[begin] = std::string("legacy/mangle/") + hook_names[hook];
         ends[end] = begin;
     }
     std::string name;
@@ -160,7 +164,8 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
         } else {
             require(!name.empty(), "xtables rule outside a chain");
             rule r;
-            r.location = name + "/" + std::to_string(pos);
+            r.location = name + " rule=" + std::to_string(out.at(name).rules.size() + 1) +
+                " offset=" + std::to_string(pos);
             decode_entry(r, e);
             if (ends.count(pos)) {
                 require(name == starts.at(ends.at(pos)) &&

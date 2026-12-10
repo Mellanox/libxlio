@@ -149,6 +149,21 @@ void read_manual(tcp_bind_plan &plan, const char *path)
 }
 } //namespace
 
+const char *tcp_bind_status_name(tcp_bind_status status)
+{
+    switch (status) {
+    case tcp_bind_status::complete:
+        return "complete";
+    case tcp_bind_status::denied:
+        return "denied";
+    case tcp_bind_status::unsupported:
+        return "unsupported";
+    case tcp_bind_status::failed:
+        return "failed";
+    }
+    return "unknown";
+}
+
 tcp_bind_plan_cache::tcp_bind_plan_cache(bool enabled, const char *manual_file)
     : m_source(enabled ? tcp_bind_source::automatic : tcp_bind_source::disabled)
 {

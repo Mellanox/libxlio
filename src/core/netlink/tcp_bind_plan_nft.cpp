@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <array>
 #include <cstring>
+#include <endian.h>
 #include <linux/netfilter.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nf_tables_compat.h>
@@ -492,15 +493,25 @@ void snapshot(nft_socket &sock, chains &out)
         if (!ipv4(fam)) {
             return;
         }
-        auto table = table_key(fam, a.str(NFTA_RULE_TABLE));
+        const auto table_name = a.str(NFTA_RULE_TABLE);
+        auto table = table_key(fam, table_name);
         require(tables.count(table), "missing nftables rules table");
         if (!tables.at(table)) {
             return;
         }
-        auto key = table + a.str(NFTA_RULE_CHAIN);
+        const auto chain_name = a.str(NFTA_RULE_CHAIN);
+        auto key = table + chain_name;
         require(out.count(key) && ++count <= max_rules, "invalid nftables rules list");
         rule r;
-        r.location = key + "/" + std::to_string(out.at(key).rules.size() + 1);
+        r.location = std::string("nft/") + (fam == NFPROTO_IPV4 ? "ip/" : "inet/") + table_name +
+            "/" + chain_name + " rule=" + std::to_string(out.at(key).rules.size() + 1);
+        if (a.has(NFTA_RULE_HANDLE)) {
+            const auto handle = a.get(NFTA_RULE_HANDLE);
+            uint64_t value;
+            require(handle.n == sizeof(value), "invalid nftables rule handle");
+            memcpy(&value, handle.p, sizeof(value));
+            r.location += " handle=" + std::to_string(be64toh(value));
+        }
         expressions decoder {r, table};
         attributes(a.get(NFTA_RULE_EXPRESSIONS), [&](unsigned id, bytes b) {
             require(id == NFTA_LIST_ELEM, "invalid nftables expression list");

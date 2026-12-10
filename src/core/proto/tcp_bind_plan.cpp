@@ -7,6 +7,7 @@
 #include "core/netlink/tcp_bind_plan_discovery.h"
 #include "core/util/sys_vars.h"
 #include "vlogger/vlogger.h"
+#include <algorithm>
 
 namespace {
 // Constant initialization keeps startup independent of ELF C++ constructor order.
@@ -44,9 +45,23 @@ const tcp_bind_plan *get_tcp_bind_plan()
     auto *cache = process_cache.load(std::memory_order_acquire);
     return cache->get([] {
         auto plan = discover_tcp_bind_plan();
-        vlog_printf(plan.status == tcp_bind_status::complete ? VLOG_DEBUG : VLOG_WARNING,
-                    "TCP bind plan discovery: entries=%zu status=%d %s\n", plan.entries.size(),
-                    static_cast<int>(plan.status), plan.diagnostic.c_str());
+        const auto level = plan.status == tcp_bind_status::complete ? VLOG_DEBUG : VLOG_WARNING;
+        vlog_printf(level, "TCP bind plan discovery: entries=%zu status=%s\n", plan.entries.size(),
+                    tcp_bind_status_name(plan.status));
+        // The logger has a fixed-size buffer. Leave room for its timestamp and process fields.
+        // Long table names or several conflicts must not hide the second rule in a warning.
+        constexpr size_t chunk_size = VLOGGER_STR_SIZE / 2;
+        const auto &detail = plan.diagnostic;
+        for (size_t pos = 0; pos < detail.size();) {
+            const size_t end = std::min(detail.find('\n', pos), detail.size());
+            const size_t length = std::min(chunk_size, end - pos);
+            vlog_printf(level, "TCP bind plan discovery: %.*s\n", static_cast<int>(length),
+                        detail.data() + pos);
+            pos += length;
+            if (pos == end) {
+                ++pos;
+            }
+        }
         return plan;
     });
 }

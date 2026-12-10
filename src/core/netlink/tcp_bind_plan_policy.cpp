@@ -145,6 +145,9 @@ struct terminal_match {
     // Final TPROXY rule for these packets. A null pointer means that XLIO must leave them
     // on the kernel path. Two orders can select different rules with the same target.
     const rule *owner;
+    // True if a later hook order gave this region a different target. Keep the original
+    // owner for comparison and diagnostics until all orders have been evaluated.
+    bool disputed = false;
 };
 
 auto scope_key(const region &r)
@@ -156,6 +159,52 @@ auto scope_key(const region &r)
 bool same_target(const rule &a, const rule &b)
 {
     return a.target_ip == b.target_ip && a.target_port == b.target_port;
+}
+
+std::string ipv4_text(in_addr_t network)
+{
+    char text[INET_ADDRSTRLEN];
+    return inet_ntop(AF_INET, &network, text, sizeof(text));
+}
+
+std::string describe_region(const region &r)
+{
+    auto addresses = [](const interval &ip) -> std::string {
+        if (ip.lo == 0 && ip.hi == UINT32_MAX) {
+            return "any";
+        }
+        auto first = ipv4_text(htonl(ip.lo));
+        return ip.lo == ip.hi ? first : first + "-" + ipv4_text(htonl(ip.hi));
+    };
+    auto ports = std::to_string(r.ports.lo);
+    if (r.ports.lo != r.ports.hi) {
+        ports += "-" + std::to_string(r.ports.hi);
+    }
+    auto text = "wire_port=" + ports + " interface=" + (r.iface.empty() ? "*" : r.iface) +
+        " source=" + addresses(r.src) + " destination=" + addresses(r.dst);
+    if (!r.excluded_ifaces.empty()) {
+        text += " excluded_interfaces=";
+        const size_t count = std::min<size_t>(4, r.excluded_ifaces.size());
+        for (size_t i = 0; i < count; ++i) {
+            if (i) {
+                text += ",";
+            }
+            text += r.excluded_ifaces[i];
+        }
+        if (count < r.excluded_ifaces.size()) {
+            text += " additional_interfaces=" + std::to_string(r.excluded_ifaces.size() - count);
+        }
+    }
+    return text;
+}
+
+std::string describe_owner(const rule *owner)
+{
+    if (!owner) {
+        return "kernel (no redirect)";
+    }
+    return owner->location + " target=" + ipv4_text(owner->target_ip) + ":" +
+        (owner->target_port ? std::to_string(owner->target_port) : "preserve-wire-port");
 }
 
 bool matches_all_ports(const rule &r)
@@ -307,7 +356,17 @@ class evaluator {
     void reject(const std::string &why)
     {
         result.status = tcp_bind_status::unsupported;
-        if (result.diagnostic.size() < 2048 && result.diagnostic.find(why) == std::string::npos) {
+        // Keep both rule locations in each reported conflict. If another complete record
+        // would exceed the budget, leave room to explain why the list ended.
+        constexpr size_t diagnostic_limit = 2048;
+        static const char omitted[] = "Additional scanner diagnostics omitted.\n";
+        if (result.diagnostic.find(omitted) != std::string::npos ||
+            result.diagnostic.find(why) != std::string::npos) {
+            return;
+        }
+        if (result.diagnostic.size() + why.size() + sizeof(omitted) > diagnostic_limit) {
+            result.diagnostic += omitted;
+        } else {
             result.diagnostic += why + "\n";
         }
     }
@@ -321,7 +380,7 @@ class evaluator {
             terminal.push_back({std::move(scope), owner});
         }
     }
-    void common_outcome(std::vector<terminal_match> &proven)
+    void common_outcome(std::vector<terminal_match> &proven, const std::string &priorities)
     {
         const auto less = [](const terminal_match &a, const terminal_match &b) {
             return scope_key(a.scope) < scope_key(b.scope);
@@ -330,8 +389,10 @@ class evaluator {
         std::sort(terminal.begin(), terminal.end(), less);
         auto compare_target = [&](terminal_match &a, const terminal_match &b) {
             if (a.owner != b.owner && (!a.owner || !b.owner || !same_target(*a.owner, *b.owner))) {
-                a.owner = nullptr;
-                reject("prerouting rules at equal priority produced different matches");
+                a.disputed = true;
+                reject("prerouting rules at equal priority disagree (hook_priority=" + priorities +
+                       "); left to kernel: " + describe_region(a.scope) + "\n  first outcome: " +
+                       describe_owner(a.owner) + "\n  other outcome: " + describe_owner(b.owner));
             }
         };
         if (proven.size() == terminal.size() &&
@@ -381,14 +442,20 @@ class evaluator {
     void emit(const region &r, const rule &owner)
     {
         if (!r.excluded_ifaces.empty()) {
-            reject(owner.location + ": interface complement cannot be represented");
+            reject("interface complement cannot be represented; left to kernel: " +
+                   describe_region(r) + "\n  rule: " + describe_owner(&owner));
             return;
         }
         const bool any_port = r.ports.lo == 1 && r.ports.hi == UINT16_MAX;
         const auto src = prefixes(r.src), dst = prefixes(r.dst);
         const unsigned ports = any_port ? 1U : (r.ports.hi - r.ports.lo + 1U);
-        if (src.size() * dst.size() * ports > max_output - result.entries.size()) {
-            reject(owner.location + ": match expansion exceeds scanner limits");
+        const size_t required = src.size() * dst.size() * ports;
+        const size_t remaining = max_output - result.entries.size();
+        if (required > remaining) {
+            reject("match expansion exceeds scanner limits; left to kernel: " + describe_region(r) +
+                   "\n  rule: " + describe_owner(&owner) + "\n  required_entries=" +
+                   std::to_string(required) + " remaining_entries=" + std::to_string(remaining) +
+                   " limit=" + std::to_string(max_output));
             return;
         }
         for (const auto &s : src) {
@@ -551,14 +618,22 @@ public:
         const auto original = roots;
         for (unsigned order = 1; order < (1U << ties.size()); ++order) {
             roots = original;
+            std::string priorities;
             for (size_t bit = 0; bit < ties.size(); ++bit) {
                 if (order & (1U << bit)) {
+                    if (!priorities.empty()) {
+                        priorities += ",";
+                    }
+                    priorities += std::to_string(roots[ties[bit]]->priority);
                     std::swap(roots[ties[bit] - 1], roots[ties[bit]]);
                 }
             }
             run_order();
-            common_outcome(proven);
+            common_outcome(proven, priorities);
         }
+        proven.erase(std::remove_if(proven.begin(), proven.end(),
+                                    [](const terminal_match &m) { return m.disputed; }),
+                     proven.end());
         combine_fixed_exceptions(proven);
         // Emit fixed exceptions first. Each exception takes as many entries as its wildcard
         // for the same address scope. If an exception cannot fit, its wildcard cannot fit later.

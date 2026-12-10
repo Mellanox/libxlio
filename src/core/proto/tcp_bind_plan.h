@@ -12,6 +12,7 @@
 #include <vector>
 
 enum class tcp_bind_status { complete, denied, unsupported, failed };
+const char *tcp_bind_status_name(tcp_bind_status status);
 
 // IPv4 addresses are in network byte order. Ports are in host byte order.
 struct tcp_bind_entry {
