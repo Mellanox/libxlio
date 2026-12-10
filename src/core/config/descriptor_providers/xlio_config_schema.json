@@ -302,7 +302,7 @@
                                             "title": "TCP bind plan file",
                                             "default": "",
                                             "maxLength": 4095,
-                                            "description": "Maps to XLIO_TCP_BIND_PLAN_FILE environment variable. Absolute path to a manual IPv4 TCP bind plan. An empty path selects kernel table discovery on the first transparent listen."
+                                            "description": "Maps to XLIO_TCP_BIND_PLAN_FILE environment variable. Absolute path to a manual IPv4 TCP bind plan. An empty path selects kernel table discovery when the first eligible transparent listener registers its steering rules. With Envoy, the worker that registers the listener runs discovery."
                                         }
                                     },
                                     "additionalProperties": false

@@ -224,7 +224,6 @@ class poll_group;
 class entity_context;
 
 class sockinfo_tcp;
-struct tcp_bind_plan;
 struct tcp_syn_admission;
 
 class sockinfo {
@@ -453,7 +452,7 @@ protected:
     // If local_ip is ANY then we need to attach to all offloaded interfaces OR to the one our
     // connected_ip is routed to
     bool attach_as_uc_receiver(role_t role, bool skip_rules = false);
-    bool attach_tcp_listen_rules(sockinfo_tcp *listener, const tcp_bind_plan *plan);
+    bool attach_tcp_listen_rules(sockinfo_tcp *listener, bool ip_transparent);
     bool attach_tcp_pending(sockinfo_tcp *child, const tcp_syn_admission &admission);
     bool promote_tcp_child(sockinfo_tcp *child, bool &found);
     bool retire_tcp_child(sockinfo_tcp *child);

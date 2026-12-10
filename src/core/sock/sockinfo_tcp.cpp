@@ -36,7 +36,6 @@
 #include "core/lwip/tcp_rto.h"
 #include "core/dev/ring_slave.h"
 #include "core/dev/tcp_listener_rule.h"
-#include "core/proto/tcp_bind_plan.h"
 #include "proto/dst_entry_tcp.h"
 #include "iomux/io_mux_call.h"
 #include "sock-redirect.h"
@@ -3603,8 +3602,6 @@ int sockinfo_tcp::listen(int backlog)
     si_tcp_logfuncall("");
 
     int orig_backlog = backlog;
-    const tcp_bind_plan *plan =
-        m_family == AF_INET && is_ip_transparent() ? peek_tcp_bind_plan() : nullptr;
 
     /* Linux manual doesn't describe negative backlog value, however, kernel implementation treats
      * it as the maximum allowed backlog.
@@ -3689,7 +3686,7 @@ int sockinfo_tcp::listen(int backlog)
     tcp_accepted_pcb(&m_pcb, sockinfo_tcp::accepted_pcb_cb);
 
     m_listener_phase.store(listener_phase::installing, std::memory_order_relaxed);
-    int rc = install_listen_rules(orig_backlog, plan);
+    int rc = install_listen_rules(orig_backlog);
     const bool closing = m_state != SOCKINFO_OPENED;
     const bool active =
         !closing && rc == 0 && !isPassthrough() && m_sock_state == TCP_SOCK_ACCEPT_READY;
@@ -3707,7 +3704,7 @@ int sockinfo_tcp::listen(int backlog)
 }
 
 // Called with the connection lock. Keep it held on return so phase publication and close serialize.
-int sockinfo_tcp::install_listen_rules(int orig_backlog, const tcp_bind_plan *plan)
+int sockinfo_tcp::install_listen_rules(int orig_backlog)
 {
     bool success = false;
     if (should_use_threads_mode()) {
@@ -3715,7 +3712,10 @@ int sockinfo_tcp::install_listen_rules(int orig_backlog, const tcp_bind_plan *pl
         start_sockinfo_tcp_listen_objects();
         success = wait_for_listen_rss_children_ready();
     } else {
-        success = attach_tcp_listen_rules(this, plan);
+        success =
+            attach_tcp_listen_rules(this,
+                                    m_family == AF_INET && safe_mce_sys().tcp_transparent_enable &&
+                                        refresh_ip_transparent());
     }
 
     if (m_state != SOCKINFO_OPENED) {

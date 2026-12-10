@@ -259,11 +259,78 @@ bool ring_slave::acquire_listener_match(rfs &builder, sockinfo_tcp *sink, const 
     return false;
 }
 
+void log_tcp_listener_steering(sockinfo_tcp &listener, int parent_fd, int worker_id)
+{
+    const auto *plan = peek_tcp_bind_plan();
+    sock_addr bound;
+    socklen_t len = bound.get_socklen();
+    if (plan && listener.getsockname(bound.get_p_sa(), &len) == 0) {
+        const int fd = listener.get_fd();
+        vlog_printf(VLOG_DEBUG, "%s local=%s fd=%d parent_fd=%d worker=%d entries=%zu\n",
+                    fd == parent_fd ? "capture-worker-listener" : "capture-worker-copy",
+                    bound.to_str_ip_port(true).c_str(), fd, parent_fd, worker_id,
+                    plan->entries.size());
+    }
+}
+
+void tcp_listener_targets::select(const sock_addr &bound)
+{
+    const auto *plan = get_tcp_bind_plan();
+    if (!plan) {
+        return;
+    }
+    m_require_all = plan->manual;
+    const auto ip = bound.get_ip_addr().get_in_addr();
+    const auto port = ntohs(bound.get_in_port());
+    for (const auto &entry : plan->entries) {
+        uint16_t wire_port;
+        if (tcp_bind_wire_port(entry, *plan, ip, port, wire_port)) {
+            if (entry.ifname == "*") {
+                m_any_device = true;
+            } else {
+                m_required.insert(entry.ifname);
+            }
+        }
+    }
+    m_bind_fallback = !plan->manual && !m_any_device && m_required.empty() && !ip &&
+        (plan->status == tcp_bind_status::complete || plan->status == tcp_bind_status::denied);
+}
+
+bool tcp_listener_targets::includes(const std::string &device, in_port_t bound_port) const
+{
+    // select() enables fallback only after the manager has published the immutable snapshot.
+    return m_any_device || m_required.count(device) ||
+        (m_bind_fallback &&
+         tcp_bind_fallback_allowed(*peek_tcp_bind_plan(), device, ntohs(bound_port)));
+}
+
+bool tcp_listener_targets::covered_by(const std::set<std::string> &devices) const
+{
+    return (!m_any_device || !devices.empty()) &&
+        std::includes(devices.begin(), devices.end(), m_required.begin(), m_required.end());
+}
+
+void tcp_listener_targets::report_failure(int fd, bool unsupported_ring)
+{
+    g_tuning_report_counters.transparent_install_failures.fetch_add(1, std::memory_order_relaxed);
+    if (unsupported_ring) {
+        vlog_printf(VLOG_WARNING, "TCP bind plan needs simple receive rings for listener fd %d\n",
+                    fd);
+    } else {
+        vlog_printf(VLOG_WARNING, "TCP bind plan installation incomplete for listener fd %d\n", fd);
+    }
+}
+
 bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                                      const std::vector<tcp_listener_interface> &interfaces,
-                                     const tcp_bind_plan *plan, bool bind_fallback, bool &local_ok,
+                                     bool ip_transparent, bool &local_ok,
                                      std::vector<flow_tuple_with_local_if> &attached)
 {
+    const auto *plan = ip_transparent &&
+            std::any_of(interfaces.begin(), interfaces.end(),
+                        [](const tcp_listener_interface &iface) { return iface.bind_additional; })
+        ? get_tcp_bind_plan()
+        : nullptr;
     std::lock_guard<decltype(m_lock_ring_rx)> guard(m_lock_ring_rx);
     auto &dispatch = m_steering_ipv4.m_flow_tcp_map;
     int worker = -1;
@@ -390,12 +457,9 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
     }
     try {
         for (const auto &iface : interfaces) {
-            if (plan && iface.include_plan) {
+            if (plan && iface.bind_additional) {
                 tcp_bind_entry fallback;
                 std::map<uint16_t, std::vector<const tcp_bind_entry *>> groups;
-                if (bind_fallback) {
-                    groups[bound_port].push_back(&fallback);
-                }
                 for (const auto &entry : plan->entries) {
                     uint16_t port;
                     if ((entry.ifname == "*" || entry.ifname == iface.name) &&
@@ -403,6 +467,13 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                                            bound_port, port)) {
                         groups[port].push_back(&entry);
                     }
+                }
+                // Device selection requests additional rules here only for a matching entry
+                // or for the automatic wildcard-bind fallback. With no matching entry, use
+                // the bound port if the firewall allows that fallback on this device.
+                if (groups.empty() && bound.get_ip_addr().is_anyaddr() &&
+                    tcp_bind_fallback_allowed(*plan, iface.name, bound_port)) {
+                    groups[bound_port].push_back(&fallback);
                 }
                 for (const auto &group : groups) {
                     if (!install(iface, group.first, true, group.second)) {

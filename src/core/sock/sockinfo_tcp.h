@@ -709,7 +709,7 @@ private:
     // Each waiter updates the count under m_tcp_con_lock. Close waits for the last one to
     // reacquire the lock and leave the wait before it tears down the socket.
     unsigned m_listen_waiters = 0;
-    int install_listen_rules(int backlog, const tcp_bind_plan *plan);
+    int install_listen_rules(int backlog);
     // True for the child of a passive open. A transparent child uses this information to look
     // up the route from the original service address back to the client before sending SYN-ACK.
     bool m_b_incoming;

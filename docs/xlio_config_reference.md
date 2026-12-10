@@ -1683,7 +1683,7 @@ provide no local benefit.
 >
 > **Maps to:** `XLIO_TCP_BIND_PLAN_FILE`
 
-Absolute path to a manual IPv4 TCP bind plan. An empty path selects kernel table discovery on the first transparent listen.
+Absolute path to a manual IPv4 TCP bind plan. An empty path selects kernel table discovery when the first eligible transparent listener registers its steering rules. With Envoy, the worker that registers the listener runs discovery.
 
 **Default:** `""`
 

@@ -7,6 +7,7 @@
 #define XLIO_TCP_LISTENER_RULE_H
 
 #include "core/util/sock_addr.h"
+#include <set>
 #include <tuple>
 #include <string>
 
@@ -24,7 +25,35 @@ enum tcp_listener_priority : uint16_t {
     tcp_base_fixed = 7,
     tcp_base_any = 8
 };
-struct tcp_bind_plan;
+void log_tcp_listener_steering(sockinfo_tcp &listener, int parent_fd, int worker_id);
+
+// One listen operation can reserve rings on several devices. This selection tells the
+// socket which devices it needs and whether it must withdraw a partial installation.
+class tcp_listener_targets {
+public:
+    void select(const sock_addr &bound);
+    static void report_failure(int fd, bool unsupported_ring = false);
+    bool includes(const std::string &device, in_port_t bound_port) const;
+    bool covered_by(const std::set<std::string> &devices) const;
+    bool has_additional_rules() const
+    {
+        return m_any_device || !m_required.empty() || m_bind_fallback;
+    }
+    bool require_all() const { return m_require_all; }
+
+private:
+    // Names of devices required by entries for this bound endpoint. The socket checks
+    // coverage after reserving rings, so a missing device also counts as a failure.
+    std::set<std::string> m_required;
+    // A wildcard interface selects every eligible device. At least one must be available.
+    bool m_any_device = false;
+    // Automatic discovery permits a bound-port rule when no entry selects this wildcard
+    // listener. Each device still needs a separate check for a conflicting redirect or DROP.
+    bool m_bind_fallback = false;
+    // A manually configured listener withdraws all additional rules after any required
+    // installation fails. Its ordinary local rules can continue to serve the bound port.
+    bool m_require_all = false;
+};
 
 // Source network is in network order. Source-port masks and values are in host order.
 struct tcp_rule_scope {
@@ -79,9 +108,9 @@ struct tcp_listener_interface {
     // True when the socket's ordinary bind covers this local address. The ring then installs
     // a listener match for the local address and the socket's bound port.
     bool bind_local;
-    // True when the ring must apply the bind plan or its automatic bind-port fallback here.
-    // The socket selects one local address per device for these additional matches.
-    bool include_plan;
+    // True for the local address selected to receive additional listener rules on this
+    // device. The ring chooses the wire ports when it registers the listener.
+    bool bind_additional;
 };
 
 struct tcp_syn_admission {

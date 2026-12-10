@@ -276,7 +276,7 @@ public:
     bool rx_process_buffer(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
     bool attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                              const std::vector<tcp_listener_interface> &interfaces,
-                             const tcp_bind_plan *plan, bool bind_fallback, bool &local_ok,
+                             bool ip_transparent, bool &local_ok,
                              std::vector<flow_tuple_with_local_if> &attached);
     bool acquire_listener_match(rfs &builder, sockinfo_tcp *sink, const sock_addr &bound,
                                 const tcp_rule_scope &scope, const sock_addr &destination,

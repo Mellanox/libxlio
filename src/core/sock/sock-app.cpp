@@ -8,7 +8,7 @@
 #include "config.h"
 #endif
 
-#include "proto/tcp_bind_plan.h"
+#include "dev/tcp_listener_rule.h"
 #include <sock/sockinfo.h>
 #include <sock/sock-redirect.h>
 #include <sock/sockinfo_tcp.h>
@@ -157,19 +157,7 @@ static void log_worker_listener(sockinfo *si, int parent_fd, int worker_id)
     if (!listener || !listener->is_ip_transparent() || !listener->tcp_rules_ready()) {
         return;
     }
-    const auto *plan = peek_tcp_bind_plan();
-    if (!plan) {
-        return;
-    }
-    sock_addr bound;
-    socklen_t len = bound.get_socklen();
-    if (listener->getsockname(bound.get_p_sa(), &len) == 0) {
-        const auto fd = listener->get_fd();
-        vlog_printf(VLOG_DEBUG, "%s local=%s fd=%d parent_fd=%d worker=%d entries=%zu\n",
-                    fd == parent_fd ? "capture-worker-listener" : "capture-worker-copy",
-                    bound.to_str_ip_port(true).c_str(), fd, parent_fd, worker_id,
-                    plan->entries.size());
-    }
+    log_tcp_listener_steering(*listener, parent_fd, worker_id);
 }
 
 static int init_worker(int worker_id, int listen_fd)
@@ -235,9 +223,6 @@ static int init_worker(int worker_id, int listen_fd)
         child_sock_fd_api = g_p_fd_collection->get_sockfd(listen_fd);
         if (child_sock_fd_api) {
             child_sock_fd_api->copy_sockopt_fork(parent_sock_fd_api);
-            if (auto *tcp_listener = dynamic_cast<sockinfo_tcp *>(child_sock_fd_api)) {
-                tcp_listener->refresh_ip_transparent();
-            }
 
             ret = bind_internal(child_sock_fd_api, sa.get_p_sa(), sa_len);
             if (ret < 0) {

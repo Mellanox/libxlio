@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
-#include "core/proto/tcp_bind_plan.h"
-#include "core/tuning_report_printer.h"
 #include "core/sock/sockinfo_tcp.h"
 #include "core/dev/tcp_listener_rule.h"
 #include <set>
@@ -1793,53 +1791,31 @@ bool sockinfo::validate_and_convert_mapped_ipv4(sock_addr &sock) const
     return true;
 }
 
-bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, const tcp_bind_plan *plan)
+bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, bool ip_transparent)
 {
-    if ((!plan && m_ring_alloc_logic_rx.is_logic_support_migration()) ||
+    if ((!ip_transparent && m_ring_alloc_logic_rx.is_logic_support_migration()) ||
         !safe_mce_sys().tcp_transparent_enable || m_bound.get_sa_family() != AF_INET ||
         safe_mce_sys().tcp_2t_rules || safe_mce_sys().worker_threads ||
         safe_mce_sys().app.type == APP_NGINX) {
-        if (plan) {
-            si_logdbg(
-                "TCP bind plan ineligible for this socket family, application or steering mode");
-        }
         return attach_as_uc_receiver(ROLE_TCP_SERVER);
     }
 
     const bool bound_device = !m_so_bindtodevice_ip.is_anyaddr();
-    if (bound_device && plan) {
-        si_logdbg("TCP bind plan skipped for SO_BINDTODEVICE listener fd %d", m_fd);
-        plan = nullptr;
-    }
     local_ip_list_t addresses;
-    const auto listen_port = ntohs(m_bound.get_in_port());
     const auto bound_ip = m_bound.get_ip_addr().get_in_addr();
-    std::set<std::string> required, devices;
-    bool any_device = false;
-    bool mapping = false;
+    tcp_listener_targets targets_for_bind;
+    std::set<std::string> devices;
     try {
         g_p_net_device_table_mgr->get_ip_list(addresses, AF_INET);
-        if (plan) {
-            for (const auto &entry : plan->entries) {
-                uint16_t port;
-                if (tcp_bind_wire_port(entry, *plan, bound_ip, listen_port, port)) {
-                    mapping = true;
-                    if (entry.ifname == "*") {
-                        any_device = true;
-                    } else {
-                        required.insert(entry.ifname);
-                    }
-                }
-            }
+        if (ip_transparent && !bound_device) {
+            targets_for_bind.select(m_bound);
         }
     } catch (const std::bad_alloc &) {
         return false;
     }
-    const bool fallback = plan && !plan->manual && !mapping && !bound_ip &&
-        (plan->status == tcp_bind_status::complete || plan->status == tcp_bind_status::denied);
     std::map<ring_slave *, std::vector<tcp_listener_interface>> targets;
     std::vector<ip_addr> reservations;
-    bool plan_ok = true;
+    bool additional_ok = true;
     bool local_ok = true;
     bool legacy_local = false;
     try {
@@ -1858,24 +1834,22 @@ bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, const tcp_bind_pl
             const bool ordinary = eligible &&
                 (bound_device ? local == m_so_bindtodevice_ip
                               : (!bound_ip || local == m_bound.get_ip_addr()));
-            const bool fallback_here =
-                fallback && tcp_bind_fallback_allowed(*plan, name, listen_port);
-            const bool extra = eligible && (any_device || fallback_here || required.count(name)) &&
-                !devices.count(name);
+            const bool extra = eligible && !devices.count(name) &&
+                targets_for_bind.includes(name, m_bound.get_in_port());
             if (!ordinary && !extra) {
                 continue;
             }
             auto *resources = create_nd_resources(address);
             if (!resources) {
                 local_ok &= !ordinary;
-                plan_ok &= !extra;
+                additional_ok &= !extra;
                 continue;
             }
             reservations.push_back(address);
             auto *slave = dynamic_cast<ring_simple *>(resources->p_ring);
             if (!slave) {
                 legacy_local |= ordinary;
-                plan_ok &= !extra;
+                additional_ok &= !extra;
                 continue;
             }
             if (extra) {
@@ -1885,23 +1859,22 @@ bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, const tcp_bind_pl
         }
     } catch (const std::bad_alloc &) {
         local_ok = false;
-        plan_ok = false;
+        additional_ok = false;
     }
-    for (const auto &name : required) {
-        plan_ok &= devices.count(name) != 0;
-    }
-    if (any_device && devices.empty()) {
-        plan_ok = false;
-    }
+    additional_ok &= targets_for_bind.covered_by(devices);
 
     std::vector<flow_tuple_with_local_if> installed;
     if (local_ok && !legacy_local) {
-        for (const auto &t : targets) {
+        for (auto &t : targets) {
+            if (!additional_ok && targets_for_bind.require_all()) {
+                for (auto &iface : t.second) {
+                    iface.bind_additional = false;
+                }
+            }
             std::vector<flow_tuple_with_local_if> attached;
             unlock_rx_q();
-            bool ok = t.first->attach_tcp_listener(
-                listener, m_bound, t.second, plan && (plan_ok || !plan->manual) ? plan : nullptr,
-                fallback, local_ok, attached);
+            bool ok = t.first->attach_tcp_listener(listener, m_bound, t.second, ip_transparent,
+                                                   local_ok, attached);
             lock_rx_q();
             bool can_record = true;
             try {
@@ -1936,31 +1909,27 @@ bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, const tcp_bind_pl
                     ok = false;
                 }
             }
-            plan_ok &= ok;
+            additional_ok &= ok;
         }
     }
     for (const auto &address : reservations) {
         destroy_nd_resources(address);
     }
     if (legacy_local) {
-        if (plan && (mapping || fallback)) {
-            g_tuning_report_counters.transparent_install_failures.fetch_add(
-                1, std::memory_order_relaxed);
-            si_logwarn("TCP bind plan needs simple receive rings for listener fd %d", m_fd);
+        if (targets_for_bind.has_additional_rules()) {
+            tcp_listener_targets::report_failure(m_fd, true);
         }
         return attach_as_uc_receiver(ROLE_TCP_SERVER);
     }
-    if (!local_ok || (plan && !plan_ok && plan->manual)) {
+    if (!local_ok || (!additional_ok && targets_for_bind.require_all())) {
         for (auto &flow : installed) {
             if (!local_ok || flow.get_dst_ip().is_anyaddr()) {
                 detach_receiver(flow);
             }
         }
     }
-    if (!plan_ok) {
-        g_tuning_report_counters.transparent_install_failures.fetch_add(1,
-                                                                        std::memory_order_relaxed);
-        si_logwarn("TCP bind plan installation incomplete for listener fd %d", m_fd);
+    if (!additional_ok) {
+        tcp_listener_targets::report_failure(m_fd);
     }
     if (local_ok && !m_rx_flow_map.empty()) {
         m_ring_alloc_logic_rx.pin_ingress_ring();
