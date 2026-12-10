@@ -292,7 +292,6 @@ void tcp_listener_targets::select(const sock_addr &bound)
     if (!plan) {
         return;
     }
-    m_require_all = plan->manual;
     const auto ip = bound.get_ip_addr().get_in_addr();
     const auto port = ntohs(bound.get_in_port());
     for (const auto &entry : plan->entries) {
@@ -357,7 +356,6 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
     }
 #endif
     const auto bound_port = ntohs(bound.get_in_port());
-    bool all_ok = true;
     auto install = [&](const tcp_listener_interface &iface, uint16_t port, bool additional,
                        const std::vector<const tcp_bind_entry *> &entries) {
         const ip_address &address = additional ? ip_address::any_addr() : iface.local;
@@ -491,7 +489,7 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                 }
                 for (const auto &group : groups) {
                     if (!install(iface, group.first, true, group.second)) {
-                        all_ok = false;
+                        return false;
                     }
                 }
             }
@@ -499,7 +497,7 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
     } catch (const std::bad_alloc &) {
         return false;
     }
-    return all_ok;
+    return true;
 }
 
 bool ring_slave::dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready)

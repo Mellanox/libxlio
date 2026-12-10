@@ -29,7 +29,7 @@ enum tcp_listener_priority : uint16_t {
 void log_tcp_listener_steering(sockinfo_tcp &listener, int parent_fd, int worker_id);
 
 // One listen operation can reserve rings on several devices. This selection tells the
-// socket which devices it needs and whether it must withdraw a partial installation.
+// socket which devices it needs to install the additional rules for its bound endpoint.
 class tcp_listener_targets {
 public:
     void select(const sock_addr &bound);
@@ -40,7 +40,6 @@ public:
     {
         return m_any_device || !m_required.empty() || m_bind_fallback;
     }
-    bool require_all() const { return m_require_all; }
 
 private:
     // Names of devices required by entries for this bound endpoint. The socket checks
@@ -51,9 +50,6 @@ private:
     // Automatic discovery permits a bound-port rule when no entry selects this wildcard
     // listener. Each device still needs a separate check for a conflicting redirect or DROP.
     bool m_bind_fallback = false;
-    // A manually configured listener withdraws all additional rules after any required
-    // installation fails. Its ordinary local rules can continue to serve the bound port.
-    bool m_require_all = false;
 };
 
 // Source network is in network order. Source-port masks and values are in host order.

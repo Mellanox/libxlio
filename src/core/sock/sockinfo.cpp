@@ -1869,7 +1869,7 @@ bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, bool ip_transpare
     std::vector<flow_tuple_with_local_if> installed;
     if (local_ok && !legacy_local) {
         for (auto &t : targets) {
-            if (!additional_ok && targets_for_bind.require_all()) {
+            if (!additional_ok) {
                 for (auto &iface : t.second) {
                     iface.bind_additional = false;
                 }
@@ -1924,7 +1924,9 @@ bool sockinfo::attach_tcp_listen_rules(sockinfo_tcp *listener, bool ip_transpare
         }
         return attach_as_uc_receiver(ROLE_TCP_SERVER);
     }
-    if (!local_ok || (!additional_ok && targets_for_bind.require_all())) {
+    // A failed bind-plan rule withdraws every additional registration from this listen
+    // call, including registrations on earlier rings. Keep its successful local binds.
+    if (!local_ok || !additional_ok) {
         for (auto &flow : installed) {
             if (!local_ok || flow.get_dst_ip().is_anyaddr()) {
                 detach_receiver(flow);
