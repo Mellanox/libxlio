@@ -164,7 +164,7 @@ bool same_target(const rule &a, const rule &b)
 std::string ipv4_text(in_addr_t network)
 {
     char text[INET_ADDRSTRLEN];
-    return inet_ntop(AF_INET, &network, text, sizeof(text));
+    return inet_ntop(AF_INET, &network, text, sizeof(text)) ? text : "<invalid>";
 }
 
 std::string describe_region(const region &r)
@@ -173,8 +173,11 @@ std::string describe_region(const region &r)
         if (ip.lo == 0 && ip.hi == UINT32_MAX) {
             return "any";
         }
-        auto first = ipv4_text(htonl(ip.lo));
-        return ip.lo == ip.hi ? first : first + "-" + ipv4_text(htonl(ip.hi));
+        auto text = ipv4_text(htonl(ip.lo));
+        if (ip.lo != ip.hi) {
+            text += "-" + ipv4_text(htonl(ip.hi));
+        }
+        return text;
     };
     auto ports = std::to_string(r.ports.lo);
     if (r.ports.lo != r.ports.hi) {
@@ -615,17 +618,19 @@ public:
         compare_orders = !ties.empty();
         run_order();
         auto proven = std::move(terminal);
-        const auto original = roots;
         for (unsigned order = 1; order < (1U << ties.size()); ++order) {
-            roots = original;
             std::string priorities;
+            // Each bit selects the order of one tied pair. Swap the pairs whose bits changed.
+            const unsigned changed = order ^ (order - 1U);
             for (size_t bit = 0; bit < ties.size(); ++bit) {
+                if (changed & (1U << bit)) {
+                    std::swap(roots[ties[bit] - 1], roots[ties[bit]]);
+                }
                 if (order & (1U << bit)) {
                     if (!priorities.empty()) {
                         priorities += ",";
                     }
                     priorities += std::to_string(roots[ties[bit]]->priority);
-                    std::swap(roots[ties[bit] - 1], roots[ties[bit]]);
                 }
             }
             run_order();

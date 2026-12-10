@@ -229,7 +229,7 @@ struct expressions {
     rule &r;
     // Qualified table identifier for this rule. The decoder prefixes a jump destination with
     // it so equal chain names in different tables remain distinct.
-    const std::string table;
+    const std::string &table;
     // Sixteen 32-bit register slots shared by the expressions in one rule. Register writes
     // record a value at its first slot and invalidate overlapping values.
     std::array<reg, 16> regs {};
@@ -257,13 +257,12 @@ struct expressions {
             return;
         }
         if (reg.from == kind::iface) {
-            if (lo.n == 0 || lo.n > IFNAMSIZ || lo.n != hi.n || memcmp(lo.p, hi.p, lo.n) ||
-                lo.p[lo.n - 1] != 0) {
+            if (lo.n == 0 || lo.n > IFNAMSIZ || lo.n != hi.n || memcmp(lo.p, hi.p, lo.n)) {
                 r.unknown = true;
                 return;
             }
             const auto *nul = static_cast<const uint8_t *>(memchr(lo.p, 0, lo.n));
-            if (std::any_of(nul, lo.p + lo.n, [](uint8_t b) { return b != 0; })) {
+            if (!nul || std::any_of(nul, lo.p + lo.n, [](uint8_t b) { return b != 0; })) {
                 r.unknown = true;
                 return;
             }
@@ -409,7 +408,7 @@ struct expressions {
                 return;
             }
             if (a.has(NFTA_TPROXY_REG_ADDR)) {
-                auto v = regs[slot(a.num(NFTA_TPROXY_REG_ADDR))];
+                const auto &v = regs[slot(a.num(NFTA_TPROXY_REG_ADDR))];
                 if (v.from != kind::literal || v.len != 4) {
                     r.unknown = true;
                     return;
@@ -417,7 +416,7 @@ struct expressions {
                 r.target_ip = htonl(value(v.literal));
             }
             if (a.has(NFTA_TPROXY_REG_PORT)) {
-                auto v = regs[slot(a.num(NFTA_TPROXY_REG_PORT))];
+                const auto &v = regs[slot(a.num(NFTA_TPROXY_REG_PORT))];
                 if (v.from != kind::literal || v.len != 2) {
                     r.unknown = true;
                     return;

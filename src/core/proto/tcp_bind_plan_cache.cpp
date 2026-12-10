@@ -43,6 +43,7 @@ json_object *field(json_object *object, const char *name, json_type type)
 std::string string_value(json_object *item)
 {
     const char *value = json_object_get_string(item);
+    require(value != nullptr, "Expected a string value");
     require(static_cast<int>(strlen(value)) == json_object_get_string_len(item),
             "Embedded NUL in string");
     return value;

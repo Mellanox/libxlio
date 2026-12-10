@@ -356,7 +356,7 @@ void net_device_val::set_ip_array()
                 p_val->flags = nl_msgdata->ifa_flags;
                 p_val->prefixlen = nl_msgdata->ifa_prefixlen;
                 p_val->scope = nl_msgdata->ifa_scope;
-                p_val->local_addr = local;
+                p_val->local_addr = std::move(local);
                 if (nl_msgdata->ifa_family == AF_INET) {
                     m_ipv4.emplace_back(std::move(p_val));
                 } else {

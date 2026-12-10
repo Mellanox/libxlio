@@ -4041,7 +4041,8 @@ sockinfo_tcp *sockinfo_tcp::accept_clone()
 
     si->m_parent = this;
     si->m_b_incoming = true;
-    si->m_ip_transparent.store(is_ip_transparent(), std::memory_order_relaxed);
+    si->m_ip_transparent.store(m_ip_transparent.load(std::memory_order_relaxed),
+                               std::memory_order_relaxed);
 
     si->m_sock_state = TCP_SOCK_BOUND;
     si->setPassthrough(false);

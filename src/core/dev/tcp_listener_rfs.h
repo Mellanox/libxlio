@@ -6,6 +6,7 @@
 #ifndef XLIO_TCP_LISTENER_RFS_H
 #define XLIO_TCP_LISTENER_RFS_H
 #include "dev/rfs_uc_tcp_gro.h"
+#include <memory>
 
 class tcp_listener_rfs : public rfs_uc {
 public:
@@ -20,8 +21,8 @@ public:
 
 class tcp_child_rfs : public rfs_uc_tcp_gro {
 public:
-    tcp_child_rfs(flow_tuple &flow, rfs_rule_filter *filter, const tcp_syn_admission &admission,
-                  sockinfo_tcp *child);
+    tcp_child_rfs(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
+                  const tcp_syn_admission &admission, sockinfo_tcp *child);
     ~tcp_child_rfs() override;
     bool promote();
     void retire();

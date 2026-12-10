@@ -73,7 +73,7 @@ tcp_listener_rfs::~tcp_listener_rfs()
     }
 }
 
-tcp_child_rfs::tcp_child_rfs(flow_tuple &flow, rfs_rule_filter *filter,
+tcp_child_rfs::tcp_child_rfs(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
                              const tcp_syn_admission &admission, sockinfo_tcp *child)
     : rfs_uc_tcp_gro(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
     , owner(child)
@@ -90,7 +90,7 @@ tcp_child_rfs::tcp_child_rfs(flow_tuple &flow, rfs_rule_filter *filter,
     }
     // Transfer ownership after the potentially throwing constructor work. The base
     // constructor has already prepared the child's exact tuple for eventual 5T use.
-    m_p_rule_filter = filter;
+    m_p_rule_filter = filter.release();
 }
 
 void tcp_child_rfs::log_exact(const char *action) const
@@ -298,10 +298,11 @@ void tcp_listener_targets::select(const sock_addr &bound)
 
 bool tcp_listener_targets::includes(const std::string &device, in_port_t bound_port) const
 {
-    // select() enables fallback only after the manager has published the immutable snapshot.
-    return m_any_device || m_required.count(device) ||
-        (m_bind_fallback &&
-         tcp_bind_fallback_allowed(*peek_tcp_bind_plan(), device, ntohs(bound_port)));
+    if (m_any_device || m_required.count(device)) {
+        return true;
+    }
+    const auto *plan = m_bind_fallback ? peek_tcp_bind_plan() : nullptr;
+    return plan && tcp_bind_fallback_allowed(*plan, device, ntohs(bound_port));
 }
 
 bool tcp_listener_targets::covered_by(const std::set<std::string> &devices) const
@@ -354,8 +355,8 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
         if (pos == dispatch.end()) {
             std::unique_ptr<tcp_listener_rfs> pending(
                 new tcp_listener_rfs(&logical, this, nullptr, FLOW_TAG_MASK));
-            pos = dispatch.emplace(key, pending.get()).first;
-            pending.release();
+            pos = dispatch.emplace(key, nullptr).first;
+            pos->second = pending.release();
         }
         auto *listener = dynamic_cast<tcp_listener_rfs *>(pos->second);
         if (!listener) {
@@ -564,14 +565,16 @@ bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
         std::unique_ptr<rfs_rule_filter> filter(
             new rfs_rule_filter(inner, admission.destination, admitted));
         std::unique_ptr<tcp_child_rfs> child_rfs(
-            new tcp_child_rfs(flow, filter.get(), admission, child));
-        filter.release();
+            new tcp_child_rfs(flow, std::move(filter), admission, child));
         ++physical.counter;
         vlog_printf(VLOG_DEBUG, "tcp-filter-acquire rule=%p priority=%u references=%d\n",
                     physical.rfs_rule_holder, admission.scope.priority, physical.counter);
         // A failed insertion destroys child_rfs, balancing the same hardware reference.
-        map.emplace(exact, child_rfs.get());
-        child_rfs.release();
+        auto inserted = map.emplace(exact, nullptr);
+        if (!inserted.second) {
+            return false;
+        }
+        inserted.first->second = child_rfs.release();
     } catch (const std::bad_alloc &) {
         return false;
     }

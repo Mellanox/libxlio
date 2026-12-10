@@ -473,7 +473,6 @@ bool steering_handler<KEY4T, KEY2T, HDR>::detach_flow(flow_tuple &flow_spec_5t, 
             delete p_rfs;
         }
     } else if (flow_spec_5t.is_tcp()) {
-        int keep_in_map = 1;
         KEY4T rfs_key(flow_spec_5t.get_dst_ip(), flow_spec_5t.get_src_ip(),
                       flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto itr = m_flow_tcp_map.find(rfs_key);
@@ -484,37 +483,32 @@ bool steering_handler<KEY4T, KEY2T, HDR>::detach_flow(flow_tuple &flow_spec_5t, 
         }
         BULLSEYE_EXCLUDE_BLOCK_END
 
-        sock_addr rule_key(flow_spec_5t.get_family(), &flow_spec_5t.get_dst_ip(),
-                           flow_spec_5t.get_dst_port());
-        if (safe_mce_sys().tcp_3t_rules || safe_mce_sys().tcp_2t_rules) {
-            if (safe_mce_sys().tcp_2t_rules) {
-                // Mirror attach_flow(): the 2-tuple steering rule's reference counter is keyed by
-                // destination IP only (port zeroed). Without zeroing the port here the lookup
-                // misses, the shared rule's refcount is never decremented to 0, the rule is never
-                // destroyed and it keeps the TIR (and thus the RX RQ/CQ) alive, leaking the CQ
-                // buffer on every ring teardown (RM#5030951).
-                rule_key.set_in_port(0);
-            }
-            auto &ports = m_ring.m_tcp_dst_port_attach_map[tcp_rule_scope {}];
-            auto dst_port_iter = ports.find(rule_key);
+        auto &scopes = m_ring.m_tcp_dst_port_attach_map;
+        const bool shared_rule = safe_mce_sys().tcp_3t_rules || safe_mce_sys().tcp_2t_rules;
+        auto scope = shared_rule ? scopes.find(tcp_rule_scope {}) : scopes.end();
+        rule_filter_map_t::iterator port;
+        bool last_reference = false;
+        if (scope != scopes.end()) {
+            // A 2-tuple rule uses only the destination IP. Match the key in attach_flow().
+            sock_addr rule_key(flow_spec_5t.get_family(), &flow_spec_5t.get_dst_ip(),
+                               safe_mce_sys().tcp_2t_rules ? 0U : flow_spec_5t.get_dst_port());
+            port = scope->second.find(rule_key);
             BULLSEYE_EXCLUDE_BLOCK_START
-            if (dst_port_iter == ports.end()) {
+            if (port == scope->second.end()) {
                 ring_logdbg("Could not find matching counter for TCP src port!");
                 BULLSEYE_EXCLUDE_BLOCK_END
             } else {
-                auto &count = dst_port_iter->second.counter;
-                keep_in_map = count = std::max(0, count - 1);
+                auto &count = port->second.counter;
+                count = std::max(0, count - 1);
+                last_reference = (count == 0);
             }
         }
         p_rfs = itr->second;
         p_rfs->detach_flow(sink, rule_extract);
-        if (!keep_in_map) {
-            auto outer = m_ring.m_tcp_dst_port_attach_map.find(tcp_rule_scope {});
-            if (outer != m_ring.m_tcp_dst_port_attach_map.end()) {
-                outer->second.erase(rule_key);
-                if (outer->second.empty()) {
-                    m_ring.m_tcp_dst_port_attach_map.erase(outer);
-                }
+        if (last_reference) {
+            scope->second.erase(port);
+            if (scope->second.empty()) {
+                scopes.erase(scope);
             }
         }
         if (p_rfs->get_num_of_sinks() == 0) {

@@ -2000,7 +2000,7 @@ bool sockinfo::promote_tcp_child(sockinfo_tcp *child, bool &found)
     if (!found) {
         return false;
     }
-    auto entry = *m_rx_flow_map.begin();
+    const auto &entry = *m_rx_flow_map.begin();
     auto *slave = dynamic_cast<ring_slave *>(entry.second);
     if (!slave) {
         return false;
