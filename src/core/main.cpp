@@ -36,6 +36,8 @@
 #include "event/poll_group.h"
 #include "event/vlogger_timer_handler.h"
 #include "dev/buffer_pool.h"
+#include "dev/xlio_allocator_hw.h"
+#include "dev/xlio_heap.h"
 #include "dev/ib_ctx_handler_collection.h"
 #include "dev/net_device_table_mgr.h"
 #include "proto/ip_frag.h"
@@ -184,21 +186,26 @@ static int free_libxlio_resources()
     g_tcp_seg_pool = nullptr;
 
     if (g_buffer_pool_zc) {
+        // Remove the reader before destruction makes the local counters invalid.
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_zc->get_stats());
         delete g_buffer_pool_zc;
     }
     g_buffer_pool_zc = nullptr;
 
     if (g_buffer_pool_tx) {
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_tx->get_stats());
         delete g_buffer_pool_tx;
     }
     g_buffer_pool_tx = nullptr;
 
     if (g_buffer_pool_rx_stride) {
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_rx_stride->get_stats());
         delete g_buffer_pool_rx_stride;
     }
     g_buffer_pool_rx_stride = nullptr;
 
     if (g_buffer_pool_rx_rwqe) {
+        xlio_stats_instance_remove_bpool_block(g_buffer_pool_rx_rwqe->get_stats());
         delete g_buffer_pool_rx_rwqe;
     }
     g_buffer_pool_rx_rwqe = nullptr;
@@ -540,6 +547,11 @@ void print_env_vars_xlio_global_settings()
                       MCE_DEFAULT_TX_PREFETCH_BYTES, SYS_VAR_TX_PREFETCH_BYTES);
     VLOG_PARAM_NUMBER("Tx Bufs Batch TCP", safe_mce_sys().tx_bufs_batch_tcp,
                       MCE_DEFAULT_TX_BUFS_BATCH_TCP, SYS_VAR_TX_BUFS_BATCH_TCP);
+    VLOG_PARAM_NUMBER("Ring TX buffer refill batch", safe_mce_sys().ring_tx_bufs_compensate,
+                      MCE_DEFAULT_RING_TX_BUFS_COMPENSATE, SYS_VAR_RING_TX_BUFS_COMPENSATE);
+    VLOG_PARAM_STRING("Ring TX buffer reuse factor", safe_mce_sys().ring_tx_bufs_reuse_factor,
+                      MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR, SYS_VAR_RING_TX_BUFS_REUSE_FACTOR,
+                      std::to_string(safe_mce_sys().ring_tx_bufs_reuse_factor).c_str());
     VLOG_PARAM_NUMBER("Tx Segs Batch TCP", safe_mce_sys().tx_segs_batch_tcp,
                       MCE_DEFAULT_TX_SEGS_BATCH_TCP, SYS_VAR_TX_SEGS_BATCH_TCP);
     VLOG_PARAM_NUMBER("Tx Segs Ring Batch TCP", safe_mce_sys().tx_segs_ring_batch_tcp,
@@ -1044,6 +1056,81 @@ static void process_acceleration_rules()
     }
 }
 
+// Configure RDMA environment settings before device initialization or fork handling.
+void set_env_params()
+{
+    // Need to call setenv() only after getenv() is done, because /bin/sh has
+    // a custom setenv() which overrides original environment.
+
+    /*
+     * MLX5_DEVICE_FATAL_CLEANUP/RDMAV_ALLOW_DISASSOC_DESTROY
+     * tells ibv_destroy functions we want to get success errno value
+     * in case of calling them when the device was removed.
+     * It helps to destroy resources in DEVICE_FATAL state
+     */
+    setenv("MLX5_DEVICE_FATAL_CLEANUP", "1", 1);
+    setenv("RDMAV_ALLOW_DISASSOC_DESTROY", "1", 1);
+
+    const char *ibv_alloc_type = "PREFER_CONTIG";
+
+    switch (safe_mce_sys().mem_alloc_type) {
+    case option_alloc_type::ANON:
+        ibv_alloc_type = "ANON";
+        break;
+    case option_alloc_type::HUGE:
+        setenv("RDMAV_HUGEPAGES_SAFE", "1", 0);
+        // Don't request hugepages from rdma-core in case of giant default hugepage
+        // size, otherwise, we will waste a lot of memory. Consider 32MB hugepages
+        // as acceptable.
+        if (g_hugepage_mgr.get_default_hugepage() <= 32U * 1024U * 1024U) {
+            ibv_alloc_type = "ALL";
+        }
+        break;
+    default:
+        // Use default allocation type.
+        break;
+    }
+
+    // Don't override user defined values.
+    if (!getenv("MLX_QP_ALLOC_TYPE")) {
+        setenv("MLX_QP_ALLOC_TYPE", ibv_alloc_type, 0);
+    }
+    if (!getenv("MLX_CQ_ALLOC_TYPE")) {
+        setenv("MLX_CQ_ALLOC_TYPE", ibv_alloc_type, 0);
+    }
+}
+
+// Apply application-role adjustments before creating the global subsystems.
+// The caller supplies unfrozen configuration through its mutable accessor.
+static void update_multi_process_params(mce_sys_var &config)
+{
+#if defined(DEFINED_NGINX)
+    bool is_nginx = config.app.type == APP_NGINX;
+    bool is_nginx_master = is_nginx && (!g_p_app || g_p_app->get_worker_id() == -1);
+    if (is_nginx) {
+        // Memory limit is per application, so distribute it across processes.
+        config.memory_limit /= std::max<size_t>(config.app.workers_num, 1U);
+        if (is_nginx_master) {
+            // We don't want to waste memory on the master process which doesn't
+            // handle traffic. Set parameters to preallocate minimum resources.
+            config.mem_alloc_type = option_alloc_type::ANON;
+            config.memory_limit = 12LU * 1024 * 1024;
+            config.heap_metadata_block = 2LU * 1024 * 1024;
+            config.tx_bufs_batch_tcp = 1;
+            config.tx_segs_batch_tcp = 1;
+            config.tx_segs_pool_batch_tcp = 256;
+            config.rx_num_wr = 1;
+            config.strq_strides_compensation_level = 32;
+            config.strq_stride_num_per_rwqe = STRQ_MIN_STRIDES_NUM;
+            config.tx_buf_size = 0;
+            config.rx_buf_size = 0;
+        }
+    }
+#else
+    NOT_IN_USE(config);
+#endif /* DEFINED_NGINX */
+}
+
 static void do_global_ctors_helper()
 {
     static lock_spin_recursive g_globals_lock;
@@ -1064,7 +1151,7 @@ static void do_global_ctors_helper()
 
     // Adjust configuration before subsystems initialization. We do this here
     // not to affect XLIO header output.
-    mce_sys_var::safe_instance_non_const().update_multi_process_params();
+    update_multi_process_params(mce_sys_var::safe_instance_non_const());
 
     if (g_is_forked_child == true) {
         g_is_forked_child = false;
@@ -1116,12 +1203,27 @@ static void do_global_ctors_helper()
         mce_sys_var::safe_instance_non_const().rx_buf_size = 0;
     }
 
-    NEW_CTOR(g_buffer_pool_rx_rwqe,
-             buffer_pool(BUFFER_POOL_RX, calc_rx_wqe_buff_size(),
-                         safe_mce_sys().user_alloc.memalloc, safe_mce_sys().user_alloc.memfree));
+    if (!g_buffer_pool_rx_rwqe) {
+        // Create the registered payload heap before the ordinary metadata heap.
+        // The heap registry owns both heaps after these handles leave scope.
+        xlio_allocator_heap data_allocator(safe_mce_sys().user_alloc.memalloc,
+                                           safe_mce_sys().user_alloc.memfree,
+                                           &xlio_allocator_hw::heap_operations());
+        xlio_allocator_heap metadata_allocator;
+        NEW_CTOR(g_buffer_pool_rx_rwqe,
+                 buffer_pool(BUFFER_POOL_RX, calc_rx_wqe_buff_size(), data_allocator,
+                             metadata_allocator));
+        // Publish only complete pools. A failed constructor must not leave a reader.
+        xlio_stats_instance_create_bpool_block(g_buffer_pool_rx_rwqe->get_stats());
+    }
 
     if (safe_mce_sys().enable_striding_rq) {
-        NEW_CTOR(g_buffer_pool_rx_stride, buffer_pool(BUFFER_POOL_RX, 0));
+        if (!g_buffer_pool_rx_stride) {
+            xlio_allocator_heap metadata_allocator;
+            NEW_CTOR(g_buffer_pool_rx_stride,
+                     buffer_pool(BUFFER_POOL_RX, 0, metadata_allocator, metadata_allocator));
+            xlio_stats_instance_create_bpool_block(g_buffer_pool_rx_stride->get_stats());
+        }
         g_buffer_pool_rx_ptr = g_buffer_pool_rx_stride;
     } else {
         g_buffer_pool_rx_ptr = g_buffer_pool_rx_rwqe;
@@ -1131,15 +1233,28 @@ static void do_global_ctors_helper()
         get_lwip_tcp_mss(g_p_net_device_table_mgr->get_max_mtu(), safe_mce_sys().lwip_mss)) {
         mce_sys_var::safe_instance_non_const().tx_buf_size = 0;
     }
-    NEW_CTOR(g_buffer_pool_tx,
-             buffer_pool(BUFFER_POOL_TX,
-                         TX_BUF_SIZE(safe_mce_sys().tx_buf_size
-                                         ? safe_mce_sys().tx_buf_size
-                                         : get_lwip_tcp_mss(g_p_net_device_table_mgr->get_max_mtu(),
-                                                            safe_mce_sys().lwip_mss)),
-                         safe_mce_sys().user_alloc.memalloc, safe_mce_sys().user_alloc.memfree));
+    if (!g_buffer_pool_tx) {
+        xlio_allocator_heap data_allocator(safe_mce_sys().user_alloc.memalloc,
+                                           safe_mce_sys().user_alloc.memfree,
+                                           &xlio_allocator_hw::heap_operations());
+        xlio_allocator_heap metadata_allocator;
+        NEW_CTOR(
+            g_buffer_pool_tx,
+            buffer_pool(BUFFER_POOL_TX,
+                        TX_BUF_SIZE(safe_mce_sys().tx_buf_size
+                                        ? safe_mce_sys().tx_buf_size
+                                        : get_lwip_tcp_mss(g_p_net_device_table_mgr->get_max_mtu(),
+                                                           safe_mce_sys().lwip_mss)),
+                        data_allocator, metadata_allocator));
+        xlio_stats_instance_create_bpool_block(g_buffer_pool_tx->get_stats());
+    }
 
-    NEW_CTOR(g_buffer_pool_zc, buffer_pool(BUFFER_POOL_TX, 0));
+    if (!g_buffer_pool_zc) {
+        xlio_allocator_heap metadata_allocator;
+        NEW_CTOR(g_buffer_pool_zc,
+                 buffer_pool(BUFFER_POOL_TX, 0, metadata_allocator, metadata_allocator));
+        xlio_stats_instance_create_bpool_block(g_buffer_pool_zc->get_stats());
+    }
 
     NEW_CTOR(g_tcp_seg_pool,
              tcp_seg_pool("TCP segments", safe_mce_sys().tx_segs_pool_batch_tcp,
