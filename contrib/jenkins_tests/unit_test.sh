@@ -20,5 +20,5 @@ make "${make_opt}"
 cd ${UNIT_TEST_DIR}
 make "${make_opt}"
 
-# Run unit tests
-./unit_tests
+# Run unit tests; .ci/scripts/canary.sh checks the report
+./unit_tests "--gtest_output=xml:${WORKSPACE}/jenkins/unit_tests.xml"
