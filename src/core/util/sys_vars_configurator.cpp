@@ -116,8 +116,8 @@ const config_var_info_t<bool> CONFIG_VAR_DISABLE_FLOW_TAG {
 const config_var_info_t<bool> CONFIG_VAR_TCP_2T_RULES {"performance.steering_rules.tcp.2t_rules"};
 const config_var_info_t<bool> CONFIG_VAR_TCP_TRANSPARENT_ENABLE {
     "network.protocols.tcp.transparent.enable"};
-const config_var_info_t<std::string> CONFIG_VAR_TCP_BIND_PLAN_FILE {
-    "network.protocols.tcp.transparent.bind_plan_file"};
+const config_var_info_t<std::string> CONFIG_VAR_TRANSPARENT_BIND_PLAN_FILE {
+    "network.transparent.bind_plan_file"};
 const config_var_info_t<bool> CONFIG_VAR_TCP_3T_RULES {"performance.steering_rules.tcp.3t_rules"};
 const config_var_info_t<bool> CONFIG_VAR_UDP_3T_RULES {"performance.steering_rules.udp.3t_rules"};
 const config_var_info_t<bool> CONFIG_VAR_ETH_MC_L2_ONLY_RULES {
@@ -533,8 +533,8 @@ void sys_var_configurator::initialize_base_variables()
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.tcp_transparent_enable,
                                                       CONFIG_VAR_TCP_TRANSPARENT_ENABLE);
     m_runtime_registry.register_char_array_and_set_default_value(
-        m_sys_vars.tcp_bind_plan_file, sizeof(m_sys_vars.tcp_bind_plan_file),
-        CONFIG_VAR_TCP_BIND_PLAN_FILE);
+        m_sys_vars.transparent_bind_plan_file, sizeof(m_sys_vars.transparent_bind_plan_file),
+        CONFIG_VAR_TRANSPARENT_BIND_PLAN_FILE);
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.tcp_3t_rules,
                                                       CONFIG_VAR_TCP_3T_RULES);
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.udp_3t_rules,

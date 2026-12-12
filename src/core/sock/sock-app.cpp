@@ -8,7 +8,7 @@
 #include "config.h"
 #endif
 
-#include "dev/tcp_listener_rule.h"
+#include "dev/tcp_rx_steering.h"
 #include <sock/sockinfo.h>
 #include <sock/sock-redirect.h>
 #include <sock/sockinfo_tcp.h>

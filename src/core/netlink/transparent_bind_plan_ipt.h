@@ -3,8 +3,8 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#ifndef XLIO_TCP_BIND_PLAN_IPT_H
-#define XLIO_TCP_BIND_PLAN_IPT_H
+#ifndef XLIO_TRANSPARENT_BIND_PLAN_IPT_H
+#define XLIO_TRANSPARENT_BIND_PLAN_IPT_H
 
 #include <netinet/in.h>
 #include <linux/if.h>
@@ -68,4 +68,4 @@ enum {
     XLIO_IPT_INV_PROTO = XT_INV_PROTO
 };
 
-#endif // XLIO_TCP_BIND_PLAN_IPT_H
+#endif // XLIO_TRANSPARENT_BIND_PLAN_IPT_H

@@ -8,7 +8,7 @@
 #define RING_SLAVE_H_
 
 #include "ring.h"
-#include "tcp_listener_rule.h"
+#include "tcp_rx_steering.h"
 #include <memory>
 #include "dev/net_device_table_mgr.h"
 #include "util/sock_addr.h"
@@ -218,7 +218,7 @@ struct counter_and_ibv_flows {
 
 typedef std::unordered_map<sock_addr, struct counter_and_ibv_flows> rule_filter_map_t;
 
-class tcp_listener_claims;
+class l4_wire_port_claims;
 class ring_slave;
 
 template <typename KEY4T, typename KEY2T, typename HDR> class steering_handler {
@@ -275,17 +275,16 @@ public:
     virtual void inc_tx_retransmissions_stats(ring_user_id_t id) override;
     bool rx_process_buffer(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
     bool attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
-                             const std::vector<tcp_listener_interface> &interfaces,
-                             bool ip_transparent, bool &local_ok,
-                             std::vector<flow_tuple_with_local_if> &attached);
-    bool acquire_listener_match(rfs &builder, const sock_addr &bound, const tcp_rule_scope &scope,
+                             const std::vector<l4_rx_interface> &interfaces, bool ip_transparent,
+                             bool &local_ok, std::vector<flow_tuple_with_local_if> &attached);
+    bool acquire_listener_match(rfs &builder, const sock_addr &bound, const l4_rule_scope &scope,
                                 const sock_addr &destination, counter_and_ibv_flows *&record);
     bool dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready);
     bool attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
                             const tcp_syn_admission &admission);
     bool promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
     bool retire_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
-    bool release_listener_match(const tcp_rule_scope &scope, const sock_addr &key,
+    bool release_listener_match(const l4_rule_scope &scope, const sock_addr &key,
                                 bool withdraw_listener = false);
     void destroy_listener_rule(rfs_rule *rule);
     virtual void inc_cq_moderation_stats() = 0;
@@ -325,7 +324,7 @@ protected:
     // The outer key groups shared TCP rules on this ring by their hardware match scope.
     // It contains the client IPv4 network and prefix length, the service prefix length,
     // the worker's source-port mask and value, and the hardware priority. The value for one
-    // tcp_rule_scope is a rule_filter_map_t with every destination that shares these criteria.
+    // l4_rule_scope is a rule_filter_map_t with every destination that shares these criteria.
     // The key at this second level is a sock_addr. It contains the
     // address family, the masked destination network and the TCP wire port. The address
     // and port are in network byte order. Port zero matches all destination ports.
@@ -344,7 +343,7 @@ protected:
     // The last hardware reference destroys the NIC rule and erases its destination entry.
     // The last listener withdrawal separately releases the wire-port claim on the device.
     // The ring erases the outer scope when its inner map is empty.
-    std::unordered_map<tcp_rule_scope, rule_filter_map_t> m_tcp_dst_port_attach_map;
+    std::unordered_map<l4_rule_scope, rule_filter_map_t> m_tcp_dst_port_attach_map;
     rule_filter_map_t m_udp_uc_dst_port_attach_map;
 
     multilock m_lock_ring_rx;
@@ -356,7 +355,7 @@ protected:
     std::unique_ptr<ring_stats_t> m_p_ring_stat;
     // Non-owning pointer to the network device's registry. A simple ring sets this pointer
     // at construction and uses it to register and withdraw owners of transparent wire ports.
-    tcp_listener_claims *m_listener_claims = nullptr;
+    l4_wire_port_claims *m_wire_port_claims = nullptr;
     uint16_t m_vlan;
     bool m_flow_tag_enabled;
     const bool m_b_sysvar_eth_mc_l2_only_rules;

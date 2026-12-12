@@ -3,13 +3,13 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "tcp_bind_plan_policy.h"
+#include "transparent_bind_plan_policy.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <limits>
 #include <tuple>
 
-namespace bind_discovery {
+namespace transparent_bind_plan_discovery {
 void append_address(rule &r, field key, uint32_t address, uint32_t mask, bool inverse)
 {
     const uint32_t host_mask = ntohl(mask);
@@ -249,20 +249,21 @@ bool intersect(region &a, const region &b)
     return true;
 }
 
-void add_drop(tcp_bind_plan &plan, const tcp_bind_drop &drop)
+void add_drop(transparent_bind_plan &plan, const transparent_bind_plan_drop &drop)
 {
     // A broad bind fallback spans every source/destination address. A single
     // dropped address therefore disqualifies the whole interface/port interval.
-    if (plan.status != tcp_bind_status::complete ||
-        std::any_of(plan.drops.begin(), plan.drops.end(), [&](const tcp_bind_drop &other) {
-            return other.ifname == drop.ifname &&
-                other.excluded_interfaces == drop.excluded_interfaces &&
-                other.first_port <= drop.first_port && other.last_port >= drop.last_port;
-        })) {
+    if (plan.status != transparent_bind_plan_status::complete ||
+        std::any_of(
+            plan.drops.begin(), plan.drops.end(), [&](const transparent_bind_plan_drop &other) {
+                return other.ifname == drop.ifname &&
+                    other.excluded_interfaces == drop.excluded_interfaces &&
+                    other.first_port <= drop.first_port && other.last_port >= drop.last_port;
+            })) {
         return;
     }
     if (plan.drops.size() == max_output) {
-        plan.status = tcp_bind_status::unsupported;
+        plan.status = transparent_bind_plan_status::unsupported;
         plan.diagnostic += "firewall DROP scopes exceed the bind fallback limit\n";
         return;
     }
@@ -335,9 +336,6 @@ class evaluator {
     // Decoded nftables and legacy chains for this snapshot. The evaluator borrows them to find
     // base chains and jump targets.
     const chains &all;
-    // Output flag shared with discovery. A reachable capture or DROP sets it so discovery can
-    // assess a permission failure on the other backend.
-    bool &restricted;
     // Prerouting base chains that can affect IPv4 TCP traffic. The evaluator sorts them by
     // priority and tests the permitted orders for tied priorities.
     std::vector<const chain *> roots;
@@ -351,14 +349,14 @@ class evaluator {
     bool compare_orders = false;
     // Accumulates DROP restrictions and diagnostics from every order. The evaluator adds
     // the agreed capture entries after it compares the final regions.
-    tcp_bind_plan result;
+    transparent_bind_plan result;
     // Number of evaluation steps charged to this hook order. The evaluator stops expanding
     // paths when it reaches its work limit.
     size_t states = 0;
 
     void reject(const std::string &why)
     {
-        result.status = tcp_bind_status::unsupported;
+        result.status = transparent_bind_plan_status::unsupported;
         // Keep both rule locations in each reported conflict. If another complete record
         // would exceed the budget, leave room to explain why the list ended.
         constexpr size_t diagnostic_limit = 2048;
@@ -464,7 +462,7 @@ class evaluator {
         for (const auto &s : src) {
             for (const auto &d : dst) {
                 for (unsigned i = 0; i < ports; ++i) {
-                    tcp_bind_entry entry {};
+                    transparent_bind_plan_entry entry {};
                     entry.target_ip = owner.target_ip;
                     entry.target_port = owner.target_port;
                     entry.ifname = r.iface.empty() ? "*" : r.iface;
@@ -481,7 +479,6 @@ class evaluator {
     }
     void drop(region &r)
     {
-        restricted = true;
         add_drop(result,
                  {r.iface.empty() ? "*" : r.iface, r.excluded_ifaces,
                   static_cast<uint16_t>(r.ports.lo), static_cast<uint16_t>(r.ports.hi)});
@@ -494,9 +491,6 @@ class evaluator {
             reject(r.location + ": unsupported reachable expression or target");
             record(at.scope, nullptr);
             return;
-        }
-        if (r.verdict == action::capture) {
-            restricted = true;
         }
         switch (r.verdict) {
         case action::capture:
@@ -586,13 +580,12 @@ class evaluator {
     }
 
 public:
-    evaluator(const chains &tables, bool &restricted_policy)
+    explicit evaluator(const chains &tables)
         : all(tables)
-        , restricted(restricted_policy)
     {
-        result.status = tcp_bind_status::complete;
+        result.status = transparent_bind_plan_status::complete;
     }
-    tcp_bind_plan run()
+    transparent_bind_plan run()
     {
         for (const auto &item : all) {
             const auto &c = item.second;
@@ -667,13 +660,12 @@ private:
     }
 };
 } //namespace
-tcp_bind_plan compile(const chains &tables, bool *restricted)
+transparent_bind_plan compile(const chains &tables)
 {
-    bool observed = false;
-    auto result = evaluator(tables, observed).run();
-    if (restricted) {
-        *restricted = observed;
+    auto result = evaluator(tables).run();
+    if (result.entries.empty()) {
+        result.drops.clear();
     }
     return result;
 }
-} //namespace bind_discovery
+} //namespace transparent_bind_plan_discovery

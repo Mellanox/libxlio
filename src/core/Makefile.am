@@ -76,11 +76,13 @@ libxlio_la_SOURCES := \
 	dev/hw_queue_tx.cpp \
 	dev/hw_queue_rx.cpp \
 	dev/gro_mgr.cpp \
-	dev/tcp_listener_claims.h \
-	dev/tcp_listener_claims.cpp \
-	dev/tcp_listener_rule.cpp \
-	dev/tcp_listener_rule.h \
-	dev/tcp_listener_rfs.h \
+	dev/l4_wire_port_claims.h \
+	dev/l4_wire_port_claims.cpp \
+	dev/l4_rx_steering.h \
+	dev/l4_rx_steering.cpp \
+	dev/tcp_rx_steering.cpp \
+	dev/tcp_rx_steering.h \
+	dev/tcp_rx_rfs.h \
 	dev/rfs.cpp \
 	dev/rfs_uc.cpp \
 	dev/rfs_uc_tcp_gro.cpp \
@@ -133,10 +135,10 @@ libxlio_la_SOURCES := \
 	lwip/cc_lwip.c \
 	lwip/cc_none.c \
 	\
-	proto/tcp_bind_plan.cpp \
-	proto/tcp_bind_plan_cache.cpp \
-	proto/tcp_bind_plan_cache.h \
-	proto/tcp_bind_plan.h \
+	proto/transparent_bind_plan.cpp \
+	proto/transparent_bind_plan_cache.cpp \
+	proto/transparent_bind_plan_cache.h \
+	proto/transparent_bind_plan.h \
 	proto/ip_frag.cpp \
 	proto/flow_tuple.cpp \
 	proto/xlio_lwip.cpp \

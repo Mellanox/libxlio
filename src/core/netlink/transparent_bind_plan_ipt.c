@@ -3,7 +3,7 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "tcp_bind_plan_ipt.h"
+#include "transparent_bind_plan_ipt.h"
 #include <linux/netfilter_ipv4/ip_tables.h>
 #include <stddef.h>
 

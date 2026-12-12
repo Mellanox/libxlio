@@ -10,6 +10,7 @@
 #include <mutex>
 #include <new>
 #include <numeric>
+#include <set>
 #include <stdio.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -34,8 +35,9 @@
 #include "proto/xlio_lwip.h"
 #include "proto/xlio_time.h"
 #include "core/lwip/tcp_rto.h"
+#include "core/dev/ring_simple.h"
 #include "core/dev/ring_slave.h"
-#include "core/dev/tcp_listener_rule.h"
+#include "core/dev/tcp_rx_steering.h"
 #include "proto/dst_entry_tcp.h"
 #include "iomux/io_mux_call.h"
 #include "sock-redirect.h"
@@ -3597,6 +3599,236 @@ bool sockinfo_tcp::refresh_ip_transparent()
     return is_ip_transparent();
 }
 
+bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
+{
+    bool is_nginx = false;
+#if defined(DEFINED_NGINX)
+    is_nginx = safe_mce_sys().app.type == APP_NGINX;
+#endif
+    if ((!ip_transparent && m_ring_alloc_logic_rx.is_logic_support_migration()) ||
+        !safe_mce_sys().tcp_transparent_enable || m_bound.get_sa_family() != AF_INET ||
+        safe_mce_sys().tcp_2t_rules || safe_mce_sys().worker_threads || is_nginx) {
+        return attach_as_uc_receiver(ROLE_TCP_SERVER);
+    }
+
+    const bool bound_device = !m_so_bindtodevice_ip.is_anyaddr();
+    local_ip_list_t addresses;
+    const auto bound_ip = m_bound.get_ip_addr().get_in_addr();
+    l4_rx_device_selection targets_for_bind;
+    std::set<std::string> devices;
+    try {
+        g_p_net_device_table_mgr->get_ip_list(addresses, AF_INET);
+        if (ip_transparent && !bound_device) {
+            targets_for_bind.select(m_bound);
+        }
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+    std::map<ring_slave *, std::vector<l4_rx_interface>> targets;
+    std::vector<ip_addr> reservations;
+    bool additional_ok = true;
+    bool local_ok = true;
+    bool legacy_local = false;
+    try {
+        reservations.reserve(addresses.size());
+        for (const auto &item : addresses) {
+            const auto &local = item.get().local_addr;
+            const ip_addr address(local, AF_INET);
+            auto *dev = g_p_net_device_table_mgr->get_net_device_val(address);
+            if (!dev) {
+                continue;
+            }
+            const std::string name = dev->get_ifname();
+            sock_addr endpoint(AF_INET, &local, m_bound.get_in_port());
+            const bool eligible =
+                find_target_family(ROLE_TCP_SERVER, endpoint.get_p_sa()) == TRANS_XLIO;
+            const bool ordinary = eligible &&
+                (bound_device ? local == m_so_bindtodevice_ip
+                              : (!bound_ip || local == m_bound.get_ip_addr()));
+            const bool extra = eligible && !devices.count(name) &&
+                targets_for_bind.includes(name, m_bound.get_in_port());
+            if (!ordinary && !extra) {
+                continue;
+            }
+            auto *resources = create_nd_resources(address);
+            if (!resources) {
+                local_ok &= !ordinary;
+                additional_ok &= !extra;
+                continue;
+            }
+            reservations.push_back(address);
+            auto *slave = dynamic_cast<ring_simple *>(resources->p_ring);
+            if (!slave) {
+                legacy_local |= ordinary;
+                additional_ok &= !extra;
+                continue;
+            }
+            if (extra) {
+                devices.insert(name);
+            }
+            targets[slave].push_back({local, name, ordinary, extra});
+        }
+    } catch (const std::bad_alloc &) {
+        local_ok = false;
+        additional_ok = false;
+    }
+    additional_ok &= targets_for_bind.covered_by(devices);
+
+    std::vector<flow_tuple_with_local_if> installed;
+    if (local_ok && !legacy_local) {
+        for (auto &t : targets) {
+            if (!additional_ok) {
+                for (auto &iface : t.second) {
+                    iface.bind_additional = false;
+                }
+            }
+            std::vector<flow_tuple_with_local_if> attached;
+            unlock_rx_q();
+            bool ok = t.first->attach_tcp_listener(this, m_bound, t.second, ip_transparent,
+                                                   local_ok, attached);
+            lock_rx_q();
+            bool can_record = true;
+            try {
+                installed.reserve(installed.size() + attached.size());
+            } catch (const std::bad_alloc &) {
+                can_record = false;
+            }
+            for (auto &flow : attached) {
+                ip_addr address(flow.get_local_if(), AF_INET);
+                // The temporary reservation ensures that this reference uses the same ring.
+                auto *resources = can_record ? create_nd_resources(address) : nullptr;
+                bool recorded = false;
+                if (resources && resources->p_ring == t.first) {
+                    try {
+                        recorded = m_rx_flow_map.emplace(flow, t.first).second;
+                    } catch (const std::bad_alloc &) {
+                        // Withdraw the ring registration before releasing the reservation.
+                    }
+                }
+                if (recorded) {
+                    installed.push_back(flow);
+                } else {
+                    unlock_rx_q();
+                    t.first->detach_flow(flow, this, nullptr);
+                    lock_rx_q();
+                    if (resources) {
+                        destroy_nd_resources(address);
+                    }
+                    if (!flow.get_dst_ip().is_anyaddr()) {
+                        local_ok = false;
+                    }
+                    ok = false;
+                }
+            }
+            additional_ok &= ok;
+        }
+    }
+    for (const auto &address : reservations) {
+        destroy_nd_resources(address);
+    }
+    if (legacy_local) {
+        if (targets_for_bind.has_additional_rules()) {
+            l4_rx_device_selection::report_failure(m_fd, true);
+        }
+        return attach_as_uc_receiver(ROLE_TCP_SERVER);
+    }
+    // A failed transparent-bind-plan rule withdraws every additional registration from this listen
+    // call, including registrations on earlier rings. Keep its successful local binds.
+    if (!local_ok || !additional_ok) {
+        for (auto &flow : installed) {
+            if (!local_ok || flow.get_dst_ip().is_anyaddr()) {
+                detach_receiver(flow);
+            }
+        }
+    }
+    if (!additional_ok) {
+        l4_rx_device_selection::report_failure(m_fd);
+    }
+    if (local_ok && !m_rx_flow_map.empty()) {
+        m_ring_alloc_logic_rx.pin_ingress_ring();
+    }
+    return local_ok;
+}
+
+bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
+{
+    flow_tuple_with_local_if flow(m_bound.get_ip_addr(), m_bound.get_in_port(),
+                                  m_connected.get_ip_addr(), m_connected.get_in_port(), PROTO_TCP,
+                                  AF_INET, admission.local_if);
+    ip_addr local(admission.local_if, AF_INET);
+    auto *resources =
+        create_nd_resources(local, admission.listener->m_ring_alloc_logic_rx.get_key());
+    if (!resources) {
+        admission.log_pending_attach_failure(flow, get_fd(), "device-reservation-failed");
+        return false;
+    }
+    bool inserted = false;
+    if (resources->p_ring == admission.ring) {
+        try {
+            inserted = m_rx_flow_map.emplace(flow, admission.ring).second;
+            if (!inserted) {
+                admission.log_pending_attach_failure(flow, get_fd(), "socket-flow-exists");
+            }
+        } catch (const std::bad_alloc &) {
+            admission.log_pending_attach_failure(flow, get_fd(), "socket-flow-map-allocation");
+        }
+    } else {
+        admission.log_pending_attach_failure(flow, get_fd(), "receive-ring-mismatch",
+                                             resources->p_ring);
+    }
+    if (inserted) {
+        unlock_rx_q();
+        bool ok = admission.ring->attach_tcp_pending(flow, this, admission);
+        lock_rx_q();
+        if (ok) {
+            m_ring_alloc_logic_rx.pin_ingress_ring();
+            return true;
+        }
+        m_rx_flow_map.erase(flow);
+    }
+    destroy_nd_resources(local);
+    return false;
+}
+
+bool sockinfo_tcp::retire_tcp_child()
+{
+    auto it = m_rx_flow_map.begin();
+    if (it == m_rx_flow_map.end()) {
+        return false;
+    }
+    auto *slave = dynamic_cast<ring_slave *>(it->second);
+    if (!slave) {
+        return false;
+    }
+    auto flow = it->first;
+    // The old fd can hold unread data after a TIME_WAIT tuple becomes reusable. Leave
+    // its device/CQ reservation in place and drop only delivery to the old incarnation.
+    // A later close then releases that reservation without touching a replacement RFS.
+    it->second = nullptr;
+    unlock_rx_q();
+    bool retired = slave->retire_tcp_child(flow, this);
+    lock_rx_q();
+    return retired;
+}
+
+bool sockinfo_tcp::promote_tcp_child(bool &found)
+{
+    found = !m_rx_flow_map.empty();
+    if (!found) {
+        return false;
+    }
+    const auto &entry = *m_rx_flow_map.begin();
+    auto *slave = dynamic_cast<ring_slave *>(entry.second);
+    if (!slave) {
+        return false;
+    }
+    flow_tuple flow = entry.first;
+    unlock_rx_q();
+    bool ok = slave->promote_tcp_child(flow, this);
+    lock_rx_q();
+    return ok;
+}
+
 int sockinfo_tcp::listen(int backlog)
 {
     si_tcp_logfuncall("");
@@ -3713,9 +3945,8 @@ int sockinfo_tcp::install_listen_rules(int orig_backlog)
         success = wait_for_listen_rss_children_ready();
     } else {
         success =
-            attach_tcp_listen_rules(this,
-                                    m_family == AF_INET && safe_mce_sys().tcp_transparent_enable &&
-                                        refresh_ip_transparent());
+            attach_tcp_listen_rules(m_family == AF_INET && safe_mce_sys().tcp_transparent_enable &&
+                                    refresh_ip_transparent());
     }
 
     if (m_state != SOCKINFO_OPENED) {
@@ -4260,7 +4491,7 @@ err_t sockinfo_tcp::accept_lwip_cb(void *arg, struct tcp_pcb *child_pcb, err_t e
 
     if (!new_sock->m_b_attached) {
         bool managed = false;
-        bool attached = new_sock->promote_tcp_child(new_sock, managed);
+        bool attached = new_sock->promote_tcp_child(managed);
         if (!managed) {
             attached = new_sock->attach_as_uc_receiver(role_t(NULL), true);
         }
@@ -4500,7 +4731,7 @@ err_t sockinfo_tcp::retire_tcp_timewait_cb(void *, struct tcp_pcb *pcb)
     auto *child = static_cast<sockinfo_tcp *>(pcb->my_container);
     // The old file descriptor can still own unread data. Remove only this incarnation's
     // steering so that the next SYN can select the current listener on its actual ring.
-    child->retire_tcp_child(child);
+    child->retire_tcp_child();
     return ERR_ABRT;
 }
 
@@ -4550,7 +4781,7 @@ err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
     }
 
     if (admission && is_new_offloaded) {
-        is_new_offloaded = new_sock->attach_tcp_pending(new_sock, *admission);
+        is_new_offloaded = new_sock->attach_tcp_pending(*admission);
         if (is_new_offloaded) {
             // TIME_WAIT must not reuse a withdrawn listener, even when its application
             // still owns the old descriptor and is reading the final response.

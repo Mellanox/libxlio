@@ -827,7 +827,7 @@ void mce_sys_var::get_env_params()
 
     tcp_2t_rules = MCE_DEFAULT_TCP_2T_RULES;
     tcp_transparent_enable = true;
-    tcp_bind_plan_file[0] = 0;
+    transparent_bind_plan_file[0] = 0;
     tcp_3t_rules = MCE_DEFAULT_TCP_3T_RULES;
     udp_3t_rules = MCE_DEFAULT_UDP_3T_RULES;
     eth_mc_l2_only_rules = MCE_DEFAULT_ETH_MC_L2_ONLY_RULES;
@@ -1429,8 +1429,8 @@ void mce_sys_var::get_env_params()
     if ((env_ptr = getenv(SYS_VAR_TCP_TRANSPARENT_ENABLE))) {
         tcp_transparent_enable = atoi(env_ptr) != 0;
     }
-    if ((env_ptr = getenv(SYS_VAR_TCP_BIND_PLAN_FILE))) {
-        snprintf(tcp_bind_plan_file, sizeof(tcp_bind_plan_file), "%s", env_ptr);
+    if ((env_ptr = getenv(SYS_VAR_TRANSPARENT_BIND_PLAN_FILE))) {
+        snprintf(transparent_bind_plan_file, sizeof(transparent_bind_plan_file), "%s", env_ptr);
     }
     if ((env_ptr = getenv(SYS_VAR_TCP_3T_RULES))) {
         tcp_3t_rules = atoi(env_ptr) ? true : false;

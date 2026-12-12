@@ -3,7 +3,7 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "tcp_bind_plan_policy.h"
+#include "transparent_bind_plan_policy.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
@@ -16,7 +16,7 @@
 #include <linux/netlink.h>
 #include <net/if.h>
 
-namespace bind_discovery {
+namespace transparent_bind_plan_discovery {
 namespace {
 struct bytes {
     // First byte of an attribute or other value in the reply buffer. Readers borrow this
@@ -542,4 +542,4 @@ int64_t read_nft(kernel_table_api &api, chains *tables)
         return -1; // The nf_tables subsystem was absent at this observation.
     }
 }
-} // namespace bind_discovery
+} // namespace transparent_bind_plan_discovery

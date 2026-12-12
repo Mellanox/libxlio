@@ -333,7 +333,7 @@ rfs_rule *rfs::create_rule(xlio_tir *tir, const flow_tuple &flow_spec)
 
 #endif /* DEFINED_UTLS */
 
-rfs_rule *rfs::create_listener_rule(const tcp_rule_scope &scope, const sock_addr &key)
+rfs_rule *rfs::create_listener_rule(const l4_rule_scope &scope, const sock_addr &key)
 {
     m_match_mask.src.ipv4 = scope.source_prefix ? UINT32_MAX << (32 - scope.source_prefix) : 0;
     m_match_mask.dst.ipv4 =

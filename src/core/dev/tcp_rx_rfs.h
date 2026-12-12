@@ -3,12 +3,12 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#ifndef XLIO_TCP_LISTENER_RFS_H
-#define XLIO_TCP_LISTENER_RFS_H
+#ifndef XLIO_TCP_RX_RFS_H
+#define XLIO_TCP_RX_RFS_H
 #include "dev/rfs_uc_tcp_gro.h"
 #include <memory>
 
-class tcp_listener_rfs : public rfs_uc {
+class tcp_shared_rfs : public rfs_uc {
 public:
     using rfs_uc::rfs_uc;
     // Listener registrations under one software destination key. Each element identifies one
@@ -16,14 +16,14 @@ public:
     // and copies it before passing the packet to the socket.
     std::vector<tcp_syn_admission> registrations;
     const tcp_syn_admission *select(const mem_buf_desc_t *packet) const;
-    ~tcp_listener_rfs() override;
+    ~tcp_shared_rfs() override;
 };
 
-class tcp_child_rfs : public rfs_uc_tcp_gro {
+class tcp_connection_rfs : public rfs_uc_tcp_gro {
 public:
-    tcp_child_rfs(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
-                  const tcp_syn_admission &admission, sockinfo_tcp *child);
-    ~tcp_child_rfs() override;
+    tcp_connection_rfs(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
+                       const tcp_syn_admission &admission, sockinfo_tcp *child);
+    ~tcp_connection_rfs() override;
     bool promote();
     void retire();
     bool rx_dispatch_packet(mem_buf_desc_t *packet, void *ready) override;

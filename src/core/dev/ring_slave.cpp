@@ -9,7 +9,7 @@
 #include "ring_slave.h"
 #include "proto/ip_frag.h"
 #include "dev/rfs_mc.h"
-#include "dev/tcp_listener_rfs.h"
+#include "dev/tcp_rx_rfs.h"
 #include "sock/fd_collection.h"
 #include "sock/sockinfo_tcp.h"
 #include "proto/tls.h"
@@ -277,8 +277,8 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
                       flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto itr = m_flow_tcp_map.find(rfs_key);
         if (itr != m_flow_tcp_map.end() &&
-            (dynamic_cast<tcp_listener_rfs *>(itr->second) ||
-             dynamic_cast<tcp_child_rfs *>(itr->second))) {
+            (dynamic_cast<tcp_shared_rfs *>(itr->second) ||
+             dynamic_cast<tcp_connection_rfs *>(itr->second))) {
             // Managed entries own their sinks and reference counts through registrations.
             // A legacy attachment may never append a second, untracked base-class sink.
             return false;
@@ -290,7 +290,7 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
             if (safe_mce_sys().tcp_2t_rules) {
                 rule_key.set_in_port(0);
             }
-            auto &ports = m_ring.m_tcp_dst_port_attach_map[tcp_rule_scope {}];
+            auto &ports = m_ring.m_tcp_dst_port_attach_map[l4_rule_scope {}];
             ++ports[rule_key].counter;
         }
 
@@ -309,13 +309,13 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
                 flow_tuple tcp_2t_only(flow_spec_5t.get_dst_ip(), 0, ip_address::any_addr(), 0,
                                        flow_spec_5t.get_protocol(), flow_spec_5t.get_family());
                 dst_port_filter = new rfs_rule_filter(
-                    m_ring.m_tcp_dst_port_attach_map[tcp_rule_scope {}], rule_key, tcp_2t_only);
+                    m_ring.m_tcp_dst_port_attach_map[l4_rule_scope {}], rule_key, tcp_2t_only);
             } else if (!force_5t && safe_mce_sys().tcp_3t_rules) {
                 flow_tuple tcp_3t_only(flow_spec_5t.get_dst_ip(), flow_spec_5t.get_dst_port(),
                                        ip_address::any_addr(), 0, flow_spec_5t.get_protocol(),
                                        flow_spec_5t.get_family());
                 dst_port_filter = new rfs_rule_filter(
-                    m_ring.m_tcp_dst_port_attach_map[tcp_rule_scope {}], rule_key, tcp_3t_only);
+                    m_ring.m_tcp_dst_port_attach_map[l4_rule_scope {}], rule_key, tcp_3t_only);
             }
             try {
                 sockinfo_tcp *tcp_si = dynamic_cast<sockinfo_tcp *>(sink);
@@ -485,7 +485,7 @@ bool steering_handler<KEY4T, KEY2T, HDR>::detach_flow(flow_tuple &flow_spec_5t, 
 
         auto &scopes = m_ring.m_tcp_dst_port_attach_map;
         const bool shared_rule = safe_mce_sys().tcp_3t_rules || safe_mce_sys().tcp_2t_rules;
-        auto scope = shared_rule ? scopes.find(tcp_rule_scope {}) : scopes.end();
+        auto scope = shared_rule ? scopes.find(l4_rule_scope {}) : scopes.end();
         rule_filter_map_t::iterator port;
         bool last_reference = false;
         if (scope != scopes.end()) {
@@ -537,7 +537,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                                   flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto it = map.find(key);
         if (it != map.end()) {
-            if (auto *child = dynamic_cast<tcp_child_rfs *>(it->second)) {
+            if (auto *child = dynamic_cast<tcp_connection_rfs *>(it->second)) {
                 if (child->owner != sink) {
                     return false;
                 }
@@ -545,7 +545,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                 child->retire();
                 return true;
             }
-            if (auto *listener = dynamic_cast<tcp_listener_rfs *>(it->second)) {
+            if (auto *listener = dynamic_cast<tcp_shared_rfs *>(it->second)) {
                 auto *logical = dynamic_cast<flow_tuple_with_local_if *>(&flow_spec_5t);
                 auto &regs = listener->registrations;
                 auto first =

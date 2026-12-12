@@ -3,8 +3,8 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "core/netlink/tcp_bind_plan_ipt.h"
-#include "core/netlink/tcp_bind_plan_discovery.h"
+#include "core/netlink/transparent_bind_plan_ipt.h"
+#include "core/netlink/transparent_bind_plan_discovery.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <deque>
@@ -49,12 +49,40 @@ public:
     // verify that the scanner releases its descriptors.
     unsigned closed = 0;
 
+    // Passive files visible to this scanner. An absent key simulates ENOENT.
+    std::map<std::string, std::string> inventory {
+        {"/sys/module/nf_tables", ""},
+        {"/proc/sys/kernel/osrelease", "test\n"},
+        {"/lib/modules/test/modules.builtin", ""},
+        {"/proc/thread-self/net/ip_tables_names", "mangle\n"}};
+    // Unread content of the inventory file currently open on the synthetic descriptor.
+    std::string pending_file;
+    // Number of legacy table sockets opened. Tests check that absent tables receive no query.
+    unsigned legacy_sockets = 0;
+    int open(const char *path, int) override
+    {
+        auto item = inventory.find(path);
+        if (item == inventory.end()) {
+            errno = ENOENT;
+            return -1;
+        }
+        pending_file = item->second;
+        return 20;
+    }
+    ssize_t read(int, void *buf, size_t count) override
+    {
+        auto n = std::min(count, pending_file.size());
+        memcpy(buf, pending_file.data(), n);
+        pending_file.erase(0, n);
+        return static_cast<ssize_t>(n);
+    }
     int socket(int family, int, int) override
     {
         if (family == AF_NETLINK) {
             errno = nft_error;
             return -1;
         }
+        ++legacy_sockets;
         return 11;
     }
     ssize_t sendto(int, const void *, size_t, int, const sockaddr *, socklen_t) override
@@ -62,9 +90,9 @@ public:
         return -1;
     }
     ssize_t recvmsg(int, msghdr *, int) override { return -1; }
-    int close(int) override
+    int close(int fd) override
     {
-        ++closed;
+        closed += fd != 20;
         return 0;
     }
     int getsockopt(int, int, int name, void *data, socklen_t *len) override
@@ -134,14 +162,14 @@ public:
     }
 };
 
-TEST(tcp_bind_discovery, compiles_both_listener_ports_from_raw_legacy_table)
+TEST(transparent_bind_plan_discovery, compiles_both_listener_ports_from_raw_legacy_table)
 {
     table_fixture kernel;
     kernel.append(80, 8080);
     kernel.append(443, 8443);
     kernel.finish();
-    auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(2U, plan.entries.size());
     EXPECT_EQ(80U, plan.entries[0].wire_port);
     EXPECT_EQ(8080U, plan.entries[0].target_port);
@@ -151,7 +179,7 @@ TEST(tcp_bind_discovery, compiles_both_listener_ports_from_raw_legacy_table)
     EXPECT_EQ(inet_addr("198.51.100.0"), plan.entries[1].src_network);
     EXPECT_EQ(1U, kernel.closed);
 }
-TEST(tcp_bind_discovery, sparse_legacy_interface_masks_never_become_wildcards)
+TEST(transparent_bind_plan_discovery, sparse_legacy_interface_masks_never_become_wildcards)
 {
     for (bool input : {true, false}) {
         table_fixture kernel;
@@ -160,26 +188,28 @@ TEST(tcp_bind_discovery, sparse_legacy_interface_masks_never_become_wildcards)
         auto &ip = reinterpret_cast<xlio_ipt_entry *>(kernel.blob.data())->ip;
         auto *mask = input ? ip.iniface_mask : ip.outiface_mask;
         mask[2] = 0xff;
-        auto plan = discover_tcp_bind_plan(kernel);
-        EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+        auto plan = discover_transparent_bind_plan(kernel);
+        EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.status);
         EXPECT_TRUE(plan.entries.empty());
     }
 }
-TEST(tcp_bind_discovery, log_and_report_use_readable_status_names)
+TEST(transparent_bind_plan_discovery, log_and_report_use_readable_status_names)
 {
-    EXPECT_STREQ("complete", tcp_bind_status_name(tcp_bind_status::complete));
-    EXPECT_STREQ("denied", tcp_bind_status_name(tcp_bind_status::denied));
-    EXPECT_STREQ("unsupported", tcp_bind_status_name(tcp_bind_status::unsupported));
-    EXPECT_STREQ("failed", tcp_bind_status_name(tcp_bind_status::failed));
+    EXPECT_STREQ("complete",
+                 transparent_bind_plan_status_name(transparent_bind_plan_status::complete));
+    EXPECT_STREQ("denied", transparent_bind_plan_status_name(transparent_bind_plan_status::denied));
+    EXPECT_STREQ("unsupported",
+                 transparent_bind_plan_status_name(transparent_bind_plan_status::unsupported));
+    EXPECT_STREQ("failed", transparent_bind_plan_status_name(transparent_bind_plan_status::failed));
 }
 
-TEST(tcp_bind_discovery, distinguishes_denial_from_empty_tables)
+TEST(transparent_bind_plan_discovery, distinguishes_denial_from_empty_tables)
 {
     table_fixture kernel;
     kernel.nft_error = EPERM;
     kernel.legacy_error = ENOENT;
-    auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::denied, plan.status);
+    auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::denied, plan.status);
     EXPECT_TRUE(plan.entries.empty());
 }
 using wire = std::vector<uint8_t>;
@@ -417,7 +447,7 @@ public:
     }
 };
 
-TEST(tcp_bind_discovery, nft_short_ipv4_payload_compares_cover_the_full_address_prefix)
+TEST(transparent_bind_plan_discovery, nft_short_ipv4_payload_compares_cover_the_full_address_prefix)
 {
     for (unsigned offset : {12U, 16U}) {
         for (size_t width : {1U, 2U, 3U}) {
@@ -444,8 +474,8 @@ TEST(tcp_bind_discovery, nft_short_ipv4_payload_compares_cover_the_full_address_
                               attr(NFTA_BITWISE_XOR, attr(NFTA_DATA_VALUE, wire(width, 0)))})});
                 }
                 kernel.add("prerouting", joined({payload, cmp(value), tproxy(15001)}));
-                const auto plan = discover_tcp_bind_plan(kernel);
-                ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+                const auto plan = discover_transparent_bind_plan(kernel);
+                ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
                 ASSERT_EQ(1U, plan.entries.size());
                 const auto &entry = plan.entries.front();
                 value.resize(4, 0);
@@ -459,7 +489,7 @@ TEST(tcp_bind_discovery, nft_short_ipv4_payload_compares_cover_the_full_address_
     }
 }
 
-TEST(tcp_bind_discovery, nft_jump_and_gateway_return_limit_all_port_capture)
+TEST(transparent_bind_plan_discovery, nft_jump_and_gateway_return_limit_all_port_capture)
 {
     nft_fixture kernel;
     kernel.add(
@@ -475,8 +505,8 @@ TEST(tcp_bind_discovery, nft_jump_and_gateway_return_limit_all_port_capture)
                                    num(NFTA_PAYLOAD_LEN, 4)}),
                        cmp(raw(&gateway, 4)), verdict(NFT_RETURN)}));
     kernel.add("worker", tproxy(15001));
-    auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(32U, plan.entries.size());
     uint64_t covered = 0;
     for (auto &entry : plan.entries) {
@@ -491,7 +521,7 @@ TEST(tcp_bind_discovery, nft_jump_and_gateway_return_limit_all_port_capture)
     }
     EXPECT_EQ(UINT32_MAX, covered);
 }
-TEST(tcp_bind_discovery, compatibility_target_and_native_target_use_the_same_decoder)
+TEST(transparent_bind_plan_discovery, compatibility_target_and_native_target_use_the_same_decoder)
 {
     nft_fixture kernel;
     xt_tproxy_target_info_v1 target {};
@@ -503,50 +533,50 @@ TEST(tcp_bind_discovery, compatibility_target_and_native_target_use_the_same_dec
                                   {str(NFTA_TARGET_NAME, "TPROXY"), num(NFTA_TARGET_REV, 1),
                                    attr(NFTA_TARGET_INFO, raw(&target, sizeof(target)))})}));
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
-    auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(2U, plan.entries.size());
     EXPECT_EQ(80U, plan.entries[0].wire_port);
     EXPECT_EQ(target.laddr.ip, plan.entries[0].target_ip);
     EXPECT_EQ(443U, plan.entries[1].wire_port);
     EXPECT_EQ(8443U, plan.entries[1].target_port);
 }
-TEST(tcp_bind_discovery, unsupported_reachable_expression_withholds_affected_port_only)
+TEST(transparent_bind_plan_discovery, unsupported_reachable_expression_withholds_affected_port_only)
 {
     nft_fixture kernel;
     kernel.add("prerouting", joined({dport(80), expression("ct", {}), tproxy(8080)}));
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
-    auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.status);
     ASSERT_EQ(1U, plan.entries.size());
     EXPECT_EQ(443U, plan.entries[0].wire_port);
 }
-TEST(tcp_bind_discovery, truncated_nft_dump_and_broken_legacy_offsets_fail_closed)
+TEST(transparent_bind_plan_discovery, truncated_nft_dump_and_broken_legacy_offsets_fail_closed)
 {
     nft_fixture kernel;
     kernel.truncate = true;
-    EXPECT_EQ(tcp_bind_status::failed, discover_tcp_bind_plan(kernel).status);
+    EXPECT_EQ(transparent_bind_plan_status::failed, discover_transparent_bind_plan(kernel).status);
     table_fixture legacy;
     legacy.append(443, 8443);
     legacy.finish();
     reinterpret_cast<xlio_ipt_entry *>(legacy.blob.data())->next_offset = 1;
-    auto bad = discover_tcp_bind_plan(legacy);
-    EXPECT_EQ(tcp_bind_status::failed, bad.status);
+    auto bad = discover_transparent_bind_plan(legacy);
+    EXPECT_EQ(transparent_bind_plan_status::failed, bad.status);
     EXPECT_TRUE(bad.entries.empty());
 }
-TEST(tcp_bind_discovery, nft_changes_generation_during_dump_retries_whole_snapshot)
+TEST(transparent_bind_plan_discovery, nft_changes_generation_during_dump_retries_whole_snapshot)
 {
     nft_fixture kernel;
     kernel.change_generation = true;
     kernel.add("prerouting", joined({dport(443), tproxy(0)}));
-    auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(1U, plan.entries.size());
     EXPECT_EQ(0U, plan.entries[0].target_port);
     EXPECT_EQ(4U, kernel.generations);
 }
 
-TEST(tcp_bind_discovery, legacy_user_chain_inherits_interface_and_excluded_destination)
+TEST(transparent_bind_plan_discovery, legacy_user_chain_inherits_interface_and_excluded_destination)
 {
     table_fixture kernel;
     // The base chain jumps to a user chain containing a single port-443 target.
@@ -580,8 +610,8 @@ TEST(tcp_bind_discovery, legacy_user_chain_inherits_interface_and_excluded_desti
     kernel.append(443, 8443);
     kernel.info.size = kernel.blob.size();
 
-    auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(32U, plan.entries.size());
     for (const auto &entry : plan.entries) {
         EXPECT_EQ("sf-in", entry.ifname);
@@ -589,17 +619,17 @@ TEST(tcp_bind_discovery, legacy_user_chain_inherits_interface_and_excluded_desti
         EXPECT_EQ(8443U, entry.target_port);
     }
 }
-TEST(tcp_bind_discovery, first_rule_owns_overlapping_wire_port)
+TEST(transparent_bind_plan_discovery, first_rule_owns_overlapping_wire_port)
 {
     nft_fixture kernel;
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
     kernel.add("prerouting", joined({dport(443), tproxy(9443)}));
-    auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(1U, plan.entries.size());
     EXPECT_EQ(8443U, plan.entries[0].target_port);
 }
-TEST(tcp_bind_discovery, unrelated_udp_and_unreachable_rules_do_not_block_tcp)
+TEST(transparent_bind_plan_discovery, unrelated_udp_and_unreachable_rules_do_not_block_tcp)
 {
     nft_fixture kernel;
     const uint8_t udp = IPPROTO_UDP;
@@ -610,40 +640,42 @@ TEST(tcp_bind_discovery, unrelated_udp_and_unreachable_rules_do_not_block_tcp)
                 cmp(raw(&udp, 1)), expression("unknown", {})}));
     kernel.add("worker", expression("unknown", {}));
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
-    auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(1U, plan.entries.size());
     EXPECT_EQ(443U, plan.entries[0].wire_port);
 }
-TEST(tcp_bind_discovery, unbounded_recursive_jump_disables_automatic_fallback)
+TEST(transparent_bind_plan_discovery, unbounded_recursive_jump_disables_automatic_fallback)
 {
     nft_fixture kernel;
     kernel.add("prerouting", verdict(NFT_JUMP, "worker"));
     kernel.add("worker", verdict(NFT_JUMP, "worker"));
-    auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.status);
     EXPECT_FALSE(plan.diagnostic.empty());
     EXPECT_TRUE(plan.entries.empty());
 }
 
-TEST(tcp_bind_discovery, disjoint_nft_and_legacy_matches_at_same_priority_are_proven)
+TEST(transparent_bind_plan_discovery, disjoint_nft_and_legacy_matches_at_same_priority_are_proven)
 {
     nft_fixture kernel;
     kernel.legacy_error = 0;
     kernel.append(80, 8080);
     kernel.finish();
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
-    const auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
-    ASSERT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
-        return e.wire_port == 80 && e.target_port == 8080;
-    }));
-    ASSERT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
-        return e.wire_port == 443 && e.target_port == 8443;
-    }));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
+    ASSERT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                            [](const transparent_bind_plan_entry &e) {
+                                return e.wire_port == 80 && e.target_port == 8080;
+                            }));
+    ASSERT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                            [](const transparent_bind_plan_entry &e) {
+                                return e.wire_port == 443 && e.target_port == 8443;
+                            }));
 }
 
-TEST(tcp_bind_discovery, tied_hooks_keep_the_all_port_rule_when_both_orders_agree)
+TEST(transparent_bind_plan_discovery, tied_hooks_keep_the_all_port_rule_when_both_orders_agree)
 {
     nft_fixture kernel;
     kernel.tied_hooks = true;
@@ -651,8 +683,8 @@ TEST(tcp_bind_discovery, tied_hooks_keep_the_all_port_rule_when_both_orders_agre
         kernel.add(chain, joined({dport(443), tproxy(8443)}));
         kernel.add(chain, tproxy(15001));
     }
-    const auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(2U, plan.entries.size());
     std::map<uint16_t, uint16_t> owners;
     for (const auto &entry : plan.entries) {
@@ -662,7 +694,8 @@ TEST(tcp_bind_discovery, tied_hooks_keep_the_all_port_rule_when_both_orders_agre
     EXPECT_EQ(expected, owners);
 }
 
-TEST(tcp_bind_discovery, tied_hooks_cannot_widen_an_all_port_rule_across_a_disputed_port)
+TEST(transparent_bind_plan_discovery,
+     tied_hooks_cannot_widen_an_all_port_rule_across_a_disputed_port)
 {
     nft_fixture kernel;
     kernel.tied_hooks = true;
@@ -670,8 +703,8 @@ TEST(tcp_bind_discovery, tied_hooks_cannot_widen_an_all_port_rule_across_a_dispu
     kernel.add("prerouting", tproxy(15001));
     kernel.add("worker", joined({dport(443), tproxy(9443)}), 47);
     kernel.add("worker", tproxy(15001));
-    const auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    const auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.status);
     for (const auto *detail :
          {"wire_port=443 ", "interface=*", "source=any", "destination=any", "hook_priority=-150",
           "left to kernel", "nft/ip/mangle/prerouting rule=1 handle=4294967297 target=0.0.0.0:8443",
@@ -679,16 +712,17 @@ TEST(tcp_bind_discovery, tied_hooks_cannot_widen_an_all_port_rule_across_a_dispu
         EXPECT_NE(std::string::npos, plan.diagnostic.find(detail))
             << detail << " in " << plan.diagnostic;
     }
-    EXPECT_FALSE(tcp_bind_fallback_allowed(plan, "sf-in", 443));
-    EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
-        return e.wire_port == 80 && e.target_port == 15001;
-    }));
-    EXPECT_FALSE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
-        return !e.wire_port || e.wire_port == 443;
-    }));
+    EXPECT_FALSE(plan.allows_fallback("sf-in", 443));
+    EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                            [](const transparent_bind_plan_entry &e) {
+                                return e.wire_port == 80 && e.target_port == 15001;
+                            }));
+    EXPECT_FALSE(std::any_of(
+        plan.entries.begin(), plan.entries.end(),
+        [](const transparent_bind_plan_entry &e) { return !e.wire_port || e.wire_port == 443; }));
 }
 
-TEST(tcp_bind_discovery, tied_hooks_compact_equivalent_targets_from_different_rules)
+TEST(transparent_bind_plan_discovery, tied_hooks_compact_equivalent_targets_from_different_rules)
 {
     for (const auto *early_accept : {"worker", "prerouting"}) {
         nft_fixture kernel;
@@ -698,19 +732,21 @@ TEST(tcp_bind_discovery, tied_hooks_compact_equivalent_targets_from_different_ru
             kernel.add(chain, joined({dport(443), tproxy(8443)}));
             kernel.add(chain, tproxy(15001));
         }
-        const auto plan = discover_tcp_bind_plan(kernel);
-        ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+        const auto plan = discover_transparent_bind_plan(kernel);
+        ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
         ASSERT_EQ(2U, plan.entries.size());
-        EXPECT_TRUE(std::any_of(
-            plan.entries.begin(), plan.entries.end(),
-            [](const tcp_bind_entry &e) { return e.wire_port == 0 && e.target_port == 15001; }));
-        EXPECT_TRUE(std::any_of(
-            plan.entries.begin(), plan.entries.end(),
-            [](const tcp_bind_entry &e) { return e.wire_port == 443 && e.target_port == 8443; }));
+        EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                                [](const transparent_bind_plan_entry &e) {
+                                    return e.wire_port == 0 && e.target_port == 15001;
+                                }));
+        EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                                [](const transparent_bind_plan_entry &e) {
+                                    return e.wire_port == 443 && e.target_port == 8443;
+                                }));
     }
 }
 
-TEST(tcp_bind_discovery, plan_limit_cannot_publish_a_wildcard_without_its_exception)
+TEST(transparent_bind_plan_discovery, plan_limit_cannot_publish_a_wildcard_without_its_exception)
 {
     nft_fixture kernel;
     kernel.legacy_error = 0;
@@ -727,16 +763,18 @@ TEST(tcp_bind_discovery, plan_limit_cannot_publish_a_wildcard_without_its_except
     append("128.0.0.0", UINT16_MAX, UINT16_MAX, 8443);
     append("128.0.0.0", 0, UINT16_MAX, 15001);
     kernel.finish();
-    const auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
-    EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
-        return e.wire_port == UINT16_MAX && e.target_port == 8443;
-    }));
-    EXPECT_FALSE(std::any_of(plan.entries.begin(), plan.entries.end(),
-                             [](const tcp_bind_entry &e) { return e.wire_port == 0; }));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.status);
+    EXPECT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                            [](const transparent_bind_plan_entry &e) {
+                                return e.wire_port == UINT16_MAX && e.target_port == 8443;
+                            }));
+    EXPECT_FALSE(
+        std::any_of(plan.entries.begin(), plan.entries.end(),
+                    [](const transparent_bind_plan_entry &e) { return e.wire_port == 0; }));
 }
 
-TEST(tcp_bind_discovery, conflicting_mixed_backend_owners_withhold_only_their_overlap)
+TEST(transparent_bind_plan_discovery, conflicting_mixed_backend_owners_withhold_only_their_overlap)
 {
     nft_fixture kernel;
     kernel.legacy_error = 0;
@@ -744,50 +782,112 @@ TEST(tcp_bind_discovery, conflicting_mixed_backend_owners_withhold_only_their_ov
     kernel.finish();
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
     kernel.add("prerouting", joined({dport(80), tproxy(8080)}));
-    const auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::unsupported, plan.status) << plan.diagnostic;
-    ASSERT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(), [](const tcp_bind_entry &e) {
-        return e.wire_port == 80 && e.target_port == 8080;
-    }));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::unsupported, plan.status) << plan.diagnostic;
+    ASSERT_TRUE(std::any_of(plan.entries.begin(), plan.entries.end(),
+                            [](const transparent_bind_plan_entry &e) {
+                                return e.wire_port == 80 && e.target_port == 8080;
+                            }));
     const uint32_t client = ntohl(inet_addr("198.51.100.24"));
     for (const auto &entry : plan.entries) {
         const uint32_t mask = entry.src_prefix ? UINT32_MAX << (32U - entry.src_prefix) : 0;
         EXPECT_FALSE(entry.wire_port == 443 && (client & mask) == ntohl(entry.src_network));
     }
 }
-TEST(tcp_bind_discovery, denied_backend_does_not_widen_known_policy)
+TEST(transparent_bind_plan_discovery, denied_legacy_read_overrides_visible_redirect)
 {
     nft_fixture kernel;
-    kernel.legacy_error = EPERM;
+    kernel.legacy_error = EACCES;
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
-    const auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    const auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::denied, plan.status);
     EXPECT_TRUE(plan.entries.empty());
+    EXPECT_FALSE(plan.has_auto_fallback());
+    EXPECT_NE(std::string::npos, plan.diagnostic.find("legacy mangle"));
+    EXPECT_NE(std::string::npos, plan.diagnostic.find(strerror(EACCES)));
 }
-TEST(tcp_bind_discovery, denied_backend_keeps_conflict_details_from_visible_tables)
+TEST(transparent_bind_plan_discovery, skips_backends_that_are_absent_from_inventory)
 {
-    nft_fixture kernel;
-    kernel.legacy_error = EPERM;
-    kernel.tied_hooks = true;
-    kernel.add("prerouting", joined({dport(443), tproxy(8443)}), 26);
-    kernel.add("worker", joined({dport(443), tproxy(9443)}), 31);
-    const auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
-    EXPECT_TRUE(plan.entries.empty());
-    for (const auto *detail : {"denied backend", "wire_port=443 ",
-                               "nft/ip/mangle/prerouting rule=1 handle=26 target=0.0.0.0:8443",
-                               "nft/ip/mangle/worker rule=1 handle=31 target=0.0.0.0:9443"}) {
-        EXPECT_NE(std::string::npos, plan.diagnostic.find(detail)) << plan.diagnostic;
+    for (const auto &names : {"", "filter\nnot_mangle\n"}) {
+        nft_fixture kernel;
+        kernel.inventory.erase("/sys/module/nf_tables");
+        kernel.inventory["/proc/thread-self/net/ip_tables_names"] = names;
+        const auto plan = discover_transparent_bind_plan(kernel);
+        EXPECT_EQ(transparent_bind_plan_status::complete, plan.status);
+        EXPECT_TRUE(plan.entries.empty());
+        EXPECT_FALSE(plan.has_auto_fallback());
+        EXPECT_EQ(0U, kernel.generations);
+        EXPECT_EQ(0U, kernel.legacy_sockets);
     }
 }
+TEST(transparent_bind_plan_discovery, scans_builtin_nft_without_registering_legacy_table)
+{
+    nft_fixture kernel;
+    kernel.inventory.erase("/sys/module/nf_tables");
+    kernel.inventory["/lib/modules/test/modules.builtin"] = "kernel/net/netfilter/nf_tables.ko\n";
+    kernel.inventory.erase("/proc/thread-self/net/ip_tables_names");
+    kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(1U, plan.entries.size());
+    EXPECT_TRUE(plan.has_auto_fallback());
+    EXPECT_EQ(0U, kernel.legacy_sockets);
+}
 
-TEST(tcp_bind_discovery, malformed_netlink_length_does_not_wrap_alignment)
+TEST(transparent_bind_plan_discovery, builtin_nft_is_detected_without_a_module_catalogue)
+{
+    nft_fixture kernel;
+    kernel.inventory.erase("/sys/module/nf_tables");
+    kernel.inventory.erase("/lib/modules/test/modules.builtin");
+    // Place the built-in symbol across the inventory reader's buffer boundary.
+    kernel.inventory["/proc/kallsyms"] = std::string(4090, '0') + " T nft_register_expr\n";
+    kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(1U, plan.entries.size()) << plan.diagnostic;
+    EXPECT_EQ(2U, kernel.generations);
+}
+TEST(transparent_bind_plan_discovery, permission_denied_in_inventory_names_the_file)
+{
+    class denied_inventory : public table_fixture {
+        int open(const char *path, int flags) override
+        {
+            if (!strcmp(path, "/proc/thread-self/net/ip_tables_names")) {
+                errno = EACCES;
+                return -1;
+            }
+            return table_fixture::open(path, flags);
+        }
+    } kernel;
+    const auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::denied, plan.status);
+    EXPECT_NE(std::string::npos, plan.diagnostic.find("/proc/thread-self/net/ip_tables_names"));
+    EXPECT_FALSE(plan.has_auto_fallback());
+    EXPECT_EQ(0U, kernel.legacy_sockets);
+}
+TEST(transparent_bind_plan_discovery, detects_nft_module_appearance_during_legacy_scan)
+{
+    class changing_inventory : public nft_fixture {
+        int getsockopt(int fd, int level, int name, void *data, socklen_t *len) override
+        {
+            inventory["/sys/module/nf_tables"] = "";
+            return nft_fixture::getsockopt(fd, level, name, data, len);
+        }
+    } kernel;
+    kernel.inventory.erase("/sys/module/nf_tables");
+    kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(1U, plan.entries.size()) << plan.diagnostic;
+    EXPECT_EQ(3U, kernel.generations);
+    EXPECT_EQ(2U, kernel.legacy_sockets);
+}
+
+TEST(transparent_bind_plan_discovery, malformed_netlink_length_does_not_wrap_alignment)
 {
     nft_fixture kernel;
     kernel.corrupt_length = true;
-    EXPECT_EQ(tcp_bind_status::failed, discover_tcp_bind_plan(kernel).status);
+    EXPECT_EQ(transparent_bind_plan_status::failed, discover_transparent_bind_plan(kernel).status);
 }
-TEST(tcp_bind_discovery, first_match_with_negated_interface_does_not_capture_its_exclusion)
+TEST(transparent_bind_plan_discovery,
+     first_match_with_negated_interface_does_not_capture_its_exclusion)
 {
     nft_fixture kernel;
     kernel.add(
@@ -796,12 +896,12 @@ TEST(tcp_bind_discovery, first_match_with_negated_interface_does_not_capture_its
                            {num(NFTA_META_KEY, NFT_META_IIFNAME), num(NFTA_META_DREG, NFT_REG_1)}),
                 cmp(raw("sf-in", 6), true), verdict(NF_ACCEPT)}));
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
-    const auto plan = discover_tcp_bind_plan(kernel);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(1U, plan.entries.size());
     EXPECT_EQ("sf-in", plan.entries[0].ifname);
 }
-TEST(tcp_bind_discovery, long_interface_exclusion_list_keeps_the_rule_in_the_warning)
+TEST(transparent_bind_plan_discovery, long_interface_exclusion_list_keeps_the_rule_in_the_warning)
 {
     nft_fixture kernel;
     for (unsigned i = 0; i != 180; ++i) {
@@ -813,8 +913,8 @@ TEST(tcp_bind_discovery, long_interface_exclusion_list_keeps_the_rule_in_the_war
                            cmp(raw(name.c_str(), name.size() + 1)), verdict(NF_ACCEPT)}));
     }
     kernel.add("prerouting", tproxy(8443), 65539);
-    const auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    const auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.status);
     EXPECT_LE(plan.diagnostic.size(), 2048U);
     for (const auto *detail :
          {"excluded_interfaces=ingress-port100", "additional_interfaces=176",
@@ -823,24 +923,25 @@ TEST(tcp_bind_discovery, long_interface_exclusion_list_keeps_the_rule_in_the_war
     }
 }
 
-TEST(tcp_bind_discovery, nft_and_legacy_are_read_from_a_common_snapshot)
+TEST(transparent_bind_plan_discovery, nft_and_legacy_are_read_from_a_common_snapshot)
 {
     nft_fixture kernel;
     kernel.change_on_legacy_read = true;
-    auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     EXPECT_EQ(4U, kernel.generations);
 }
-TEST(tcp_bind_discovery, visible_drop_with_permission_denial_rejects_fallback)
+TEST(transparent_bind_plan_discovery, visible_drop_with_permission_denial_rejects_fallback)
 {
     nft_fixture kernel;
     kernel.legacy_error = EPERM;
     kernel.add("prerouting", joined({dport(443), verdict(NF_DROP)}));
-    auto plan = discover_tcp_bind_plan(kernel);
-    EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+    auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::denied, plan.status);
     EXPECT_TRUE(plan.entries.empty());
 }
-TEST(tcp_bind_discovery, a_reachable_drop_with_no_redirect_does_not_enable_broad_fallback)
+TEST(transparent_bind_plan_discovery,
+     a_reachable_drop_with_no_redirect_does_not_enable_broad_fallback)
 {
     for (bool inverse : {false, true}) {
         nft_fixture kernel;
@@ -849,16 +950,16 @@ TEST(tcp_bind_discovery, a_reachable_drop_with_no_redirect_does_not_enable_broad
                                       {num(NFTA_META_KEY, NFT_META_IIFNAME),
                                        num(NFTA_META_DREG, NFT_REG_1)}),
                            cmp(raw("sf-in", 6), inverse), dport(443), verdict(NF_DROP)}));
-        const auto plan = discover_tcp_bind_plan(kernel);
-        ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+        const auto plan = discover_transparent_bind_plan(kernel);
+        ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
         EXPECT_TRUE(plan.entries.empty());
-        EXPECT_EQ(inverse, tcp_bind_fallback_allowed(plan, "sf-in", 443));
-        EXPECT_EQ(!inverse, tcp_bind_fallback_allowed(plan, "sf-other", 443));
-        EXPECT_TRUE(tcp_bind_fallback_allowed(plan, "sf-in", 80));
-        EXPECT_TRUE(tcp_bind_fallback_allowed(plan, "sf-other", 80));
+        EXPECT_FALSE(plan.allows_fallback("sf-in", 443));
+        EXPECT_FALSE(plan.allows_fallback("sf-other", 443));
+        EXPECT_FALSE(plan.allows_fallback("sf-in", 80));
+        EXPECT_FALSE(plan.allows_fallback("sf-other", 80));
     }
 }
-TEST(tcp_bind_discovery, native_and_legacy_fixed_exception_then_all_ports)
+TEST(transparent_bind_plan_discovery, native_and_legacy_fixed_exception_then_all_ports)
 {
     for (bool fixed_first : {true, false}) {
         nft_fixture nft;
@@ -876,23 +977,23 @@ TEST(tcp_bind_discovery, native_and_legacy_fixed_exception_then_all_ports)
         }
         legacy.finish();
         for (auto *api : std::vector<kernel_table_api *> {&nft, &legacy}) {
-            auto policy = discover_tcp_bind_plan(*api);
-            ASSERT_EQ(tcp_bind_status::complete, policy.status) << policy.diagnostic;
+            auto policy = discover_transparent_bind_plan(*api);
+            ASSERT_EQ(transparent_bind_plan_status::complete, policy.status) << policy.diagnostic;
             ASSERT_EQ(fixed_first ? 2U : 1U, policy.entries.size());
             EXPECT_TRUE(std::any_of(policy.entries.begin(), policy.entries.end(),
-                                    [](const tcp_bind_entry &e) {
+                                    [](const transparent_bind_plan_entry &e) {
                                         return e.wire_port == 0 && e.target_port == 15001;
                                     }));
             EXPECT_EQ(fixed_first,
                       std::any_of(policy.entries.begin(), policy.entries.end(),
-                                  [](const tcp_bind_entry &e) {
+                                  [](const transparent_bind_plan_entry &e) {
                                       return e.wire_port == 443 && e.target_port == 8443;
                                   }));
         }
     }
 }
 
-TEST(tcp_bind_discovery, port_preserving_redirect_excludes_an_earlier_fixed_port)
+TEST(transparent_bind_plan_discovery, port_preserving_redirect_excludes_an_earlier_fixed_port)
 {
     nft_fixture nft;
     nft.add("prerouting", joined({dport(443), tproxy(8443)}));
@@ -903,12 +1004,12 @@ TEST(tcp_bind_discovery, port_preserving_redirect_excludes_an_earlier_fixed_port
     legacy.finish();
 
     for (auto *api : std::vector<kernel_table_api *> {&nft, &legacy}) {
-        const auto plan = discover_tcp_bind_plan(*api);
+        const auto plan = discover_transparent_bind_plan(*api);
         auto wire_ports_for = [&](uint16_t listen_port) {
             std::vector<uint16_t> ports;
             for (const auto &entry : plan.entries) {
                 uint16_t wire_port;
-                if (tcp_bind_wire_port(entry, plan, INADDR_ANY, listen_port, wire_port)) {
+                if (plan.match_wire_port(entry, INADDR_ANY, listen_port, wire_port)) {
                     ports.push_back(wire_port);
                 }
             }
@@ -919,7 +1020,7 @@ TEST(tcp_bind_discovery, port_preserving_redirect_excludes_an_earlier_fixed_port
         EXPECT_EQ(std::vector<uint16_t> {442}, wire_ports_for(442));
         // The range from 444 through 65535 exceeds the plan limit. It stays on the kernel path.
         EXPECT_TRUE(wire_ports_for(444).empty());
-        EXPECT_EQ(tcp_bind_status::unsupported, plan.status);
+        EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.status);
         EXPECT_NE(std::string::npos,
                   plan.diagnostic.find("match expansion exceeds scanner limits"));
         for (const auto *detail : {"wire_port=444-65535", "target=0.0.0.0:preserve-wire-port",
@@ -929,32 +1030,32 @@ TEST(tcp_bind_discovery, port_preserving_redirect_excludes_an_earlier_fixed_port
             EXPECT_NE(std::string::npos, plan.diagnostic.find(detail))
                 << detail << " in " << plan.diagnostic;
         }
-        EXPECT_FALSE(tcp_bind_fallback_allowed(plan, "sf-in", 444));
+        EXPECT_FALSE(plan.allows_fallback("sf-in", 444));
     }
 }
 
-TEST(tcp_bind_discovery, standalone_port_preserving_redirect_covers_all_ports)
+TEST(transparent_bind_plan_discovery, standalone_port_preserving_redirect_covers_all_ports)
 {
     nft_fixture nft;
     nft.add("prerouting", tproxy(0));
-    const auto plan = discover_tcp_bind_plan(nft);
-    ASSERT_EQ(tcp_bind_status::complete, plan.status) << plan.diagnostic;
+    const auto plan = discover_transparent_bind_plan(nft);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.status) << plan.diagnostic;
     ASSERT_EQ(1U, plan.entries.size());
     EXPECT_EQ(0U, plan.entries.front().wire_port);
     EXPECT_EQ(0U, plan.entries.front().target_port);
     uint16_t wire_port;
-    ASSERT_TRUE(tcp_bind_wire_port(plan.entries.front(), plan, INADDR_ANY, 443, wire_port));
+    ASSERT_TRUE(plan.match_wire_port(plan.entries.front(), INADDR_ANY, 443, wire_port));
     EXPECT_EQ(443U, wire_port);
 }
 
-TEST(tcp_bind_discovery, multiple_fixed_exceptions_share_the_exact_fallback_scope)
+TEST(transparent_bind_plan_discovery, multiple_fixed_exceptions_share_the_exact_fallback_scope)
 {
     nft_fixture nft;
     nft.add("prerouting", joined({dport(80), tproxy(8080)}));
     nft.add("prerouting", joined({dport(443), tproxy(8443)}));
     nft.add("prerouting", tproxy(15001));
-    auto policy = discover_tcp_bind_plan(nft);
-    ASSERT_EQ(tcp_bind_status::complete, policy.status) << policy.diagnostic;
+    auto policy = discover_transparent_bind_plan(nft);
+    ASSERT_EQ(transparent_bind_plan_status::complete, policy.status) << policy.diagnostic;
     ASSERT_EQ(3U, policy.entries.size());
     std::map<uint16_t, uint16_t> actual;
     for (const auto &e : policy.entries) {
@@ -964,7 +1065,8 @@ TEST(tcp_bind_discovery, multiple_fixed_exceptions_share_the_exact_fallback_scop
     EXPECT_EQ(expected, actual);
 }
 
-TEST(tcp_bind_discovery, all_port_reduction_cannot_cover_a_drop_unknown_or_partial_exception)
+TEST(transparent_bind_plan_discovery,
+     all_port_reduction_cannot_cover_a_drop_unknown_or_partial_exception)
 {
     for (const auto &hole : std::vector<wire> {
              verdict(NF_DROP), expression("ct", {}),
@@ -976,11 +1078,12 @@ TEST(tcp_bind_discovery, all_port_reduction_cannot_cover_a_drop_unknown_or_parti
         nft.add("prerouting", joined({dport(443), tproxy(8443)}));
         nft.add("prerouting", joined({dport(80), hole}));
         nft.add("prerouting", tproxy(15001));
-        auto policy = discover_tcp_bind_plan(nft);
-        EXPECT_EQ(tcp_bind_status::unsupported, policy.status);
-        EXPECT_FALSE(std::any_of(
-            policy.entries.begin(), policy.entries.end(),
-            [](const tcp_bind_entry &e) { return e.wire_port == 0 && e.ifname == "*"; }));
+        auto policy = discover_transparent_bind_plan(nft);
+        EXPECT_EQ(transparent_bind_plan_status::unsupported, policy.status);
+        EXPECT_FALSE(std::any_of(policy.entries.begin(), policy.entries.end(),
+                                 [](const transparent_bind_plan_entry &e) {
+                                     return e.wire_port == 0 && e.ifname == "*";
+                                 }));
     }
 }
 } // namespace

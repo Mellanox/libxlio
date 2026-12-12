@@ -7,14 +7,14 @@ AM_CPPFLAGS := \
 noinst_LTLIBRARIES = libnetlink.la
 libnetlink_la_LDFLAGS = -static
 libnetlink_la_SOURCES = \
-	tcp_bind_plan_discovery.h \
-	tcp_bind_plan_discovery.cpp \
-	tcp_bind_plan_policy.h \
-	tcp_bind_plan_policy.cpp \
-	tcp_bind_plan_ipt.h \
-	tcp_bind_plan_ipt.c \
-	tcp_bind_plan_legacy.cpp \
-	tcp_bind_plan_nft.cpp \
+	transparent_bind_plan_discovery.h \
+	transparent_bind_plan_discovery.cpp \
+	transparent_bind_plan_policy.h \
+	transparent_bind_plan_policy.cpp \
+	transparent_bind_plan_ipt.h \
+	transparent_bind_plan_ipt.c \
+	transparent_bind_plan_legacy.cpp \
+	transparent_bind_plan_nft.cpp \
 	neigh_info.cpp \
 	route_info.cpp \
 	link_info.cpp \

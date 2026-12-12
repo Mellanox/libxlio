@@ -3,10 +3,10 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "dev/tcp_listener_claims.h"
+#include "dev/l4_wire_port_claims.h"
 #include "vlogger/vlogger.h"
 
-bool tcp_listener_claims::acquire(in_port_t wire_port, const sock_addr &bound, int ifindex)
+bool l4_wire_port_claims::acquire(in_port_t wire_port, const sock_addr &bound, int ifindex)
 {
     std::lock_guard<std::mutex> guard(m_mutex);
     auto it = m_ports.find(wire_port);
@@ -15,18 +15,18 @@ bool tcp_listener_claims::acquire(in_port_t wire_port, const sock_addr &bound, i
         return true;
     }
     if (!(it->second.bound == bound)) {
-        vlog_printf(
-            VLOG_WARNING,
-            "Conflicting TCP bind plan owners on ifindex=%d port=%u owner=%s requested=%s\n",
-            ifindex, ntohs(wire_port), it->second.bound.to_str_ip_port(true).c_str(),
-            bound.to_str_ip_port(true).c_str());
+        vlog_printf(VLOG_WARNING,
+                    "Conflicting Transparent bind plan owners on ifindex=%d port=%u owner=%s "
+                    "requested=%s\n",
+                    ifindex, ntohs(wire_port), it->second.bound.to_str_ip_port(true).c_str(),
+                    bound.to_str_ip_port(true).c_str());
         return false;
     }
     ++it->second.registrations;
     return true;
 }
 
-void tcp_listener_claims::withdraw(in_port_t wire_port)
+void l4_wire_port_claims::withdraw(in_port_t wire_port)
 {
     std::lock_guard<std::mutex> guard(m_mutex);
     auto it = m_ports.find(wire_port);

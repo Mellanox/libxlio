@@ -3,14 +3,14 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#ifndef XLIO_TCP_BIND_PLAN_POLICY_H
-#define XLIO_TCP_BIND_PLAN_POLICY_H
+#ifndef XLIO_TRANSPARENT_BIND_PLAN_POLICY_H
+#define XLIO_TRANSPARENT_BIND_PLAN_POLICY_H
 
-#include "tcp_bind_plan_discovery.h"
+#include "transparent_bind_plan_discovery.h"
 #include <map>
 #include <stdexcept>
 
-namespace bind_discovery {
+namespace transparent_bind_plan_discovery {
 constexpr size_t max_rules = 16384;
 constexpr size_t max_dump_bytes = 16U << 20;
 
@@ -101,6 +101,6 @@ void xt_match(rule &r, const std::string &name, unsigned revision, const void *d
 void xt_tproxy(rule &r, unsigned revision, const void *data, size_t size);
 void read_legacy(kernel_table_api &api, chains &out);
 int64_t read_nft(kernel_table_api &api, chains *snapshot);
-tcp_bind_plan compile(const chains &tables, bool *restricted = nullptr);
-} //namespace bind_discovery
+transparent_bind_plan compile(const chains &tables);
+} //namespace transparent_bind_plan_discovery
 #endif

@@ -474,6 +474,10 @@ private:
     void tcp_timer(int64_t timer_now_us);
     bool poll_and_progress_rx();
     bool check_last_rx_poll_progress(unsigned int prev_sndbuf, bool all_drained);
+    bool attach_tcp_listen_rules(bool ip_transparent);
+    bool attach_tcp_pending(const tcp_syn_admission &admission);
+    bool promote_tcp_child(bool &found);
+    bool retire_tcp_child();
     bool prepare_listen_to_close();
     void remove_received_syn_socket(sockinfo_tcp *accepted);
     void accept_connection_xlio_socket(sockinfo_tcp *new_sock);

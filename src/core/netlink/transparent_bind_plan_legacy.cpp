@@ -3,8 +3,8 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "tcp_bind_plan_ipt.h"
-#include "tcp_bind_plan_policy.h"
+#include "transparent_bind_plan_ipt.h"
+#include "transparent_bind_plan_policy.h"
 #include <arpa/inet.h>
 #include <algorithm>
 #include <cstring>
@@ -13,7 +13,7 @@
 #include <linux/netfilter/xt_iprange.h>
 #include <linux/netfilter/xt_tcpudp.h>
 
-namespace bind_discovery {
+namespace transparent_bind_plan_discovery {
 namespace {
 // The kernel uses _xt_align to set the alignment of xtables entries and matches.
 bool is_xt_aligned(size_t size)
@@ -297,4 +297,4 @@ void read_legacy(kernel_table_api &api, chains &out)
     }
     throw read_error("xtables changed during discovery", EAGAIN);
 }
-} //namespace bind_discovery
+} //namespace transparent_bind_plan_discovery

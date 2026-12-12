@@ -92,7 +92,7 @@ See more [Options](./docs/configuration.md)
 
 For the complete runtime parameter reference, see the [Configuration Reference](./docs/xlio_config_reference.md).
 
-For IPv4 transparent TCP listeners, see [Bind plans and manual JSON configuration](./docs/tcp_bind_plan.md).
+For IPv4 transparent TCP listeners, see [Transparent bind plans and manual JSON configuration](./docs/transparent_bind_plan.md).
 
 ### Usage Examples
 

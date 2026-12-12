@@ -74,7 +74,7 @@ public:
 #endif /* DEFINED_UTLS */
 
     // The caller transfers an installed listener handle to the ring's counted entry.
-    rfs_rule *create_listener_rule(const tcp_rule_scope &scope, const sock_addr &key);
+    rfs_rule *create_listener_rule(const l4_rule_scope &scope, const sock_addr &key);
     uint32_t get_num_of_sinks() const { return m_n_sinks_list_entries; }
     virtual bool rx_dispatch_packet(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array) = 0;
     virtual void prepare_flow_spec_worker_thread_mode() = 0;
@@ -104,7 +104,7 @@ protected:
     uint32_t m_flow_tag_id;
 
     // Lower numbers win when hardware rules overlap. TLS uses priority 0 and exact TCP
-    // children use 1. Managed listener rules take the priority from tcp_listener_priority.
+    // children use 1. Managed listener rules take the priority from l4_shared_rule_priority.
     // The default of 3 also serves ordinary unicast rules.
     uint16_t m_priority = 3U;
 
