@@ -289,12 +289,7 @@ struct tcp_pcb {
     u32_t rcv_wnd_max; /* maximum available receive window */
     u32_t rcv_wnd_max_desired;
 
-    /* The listener for legacy TIME_WAIT reuse. A child with a managed exact receive rule
-     * clears this pointer after admission. That child can outlive the listener. */
     void *listen_sock;
-    /* Handler for a SYN that passes the TIME_WAIT reuse checks. Legacy children give the
-     * listener the recycled PCB. Managed children retire their exact receive rule so that a
-     * retransmitted SYN can select the current listener. NULL disables reuse through a SYN. */
     tcp_syn_tw_handled_fn syn_tw_handled_cb;
 
     /* ports are in host byte order */

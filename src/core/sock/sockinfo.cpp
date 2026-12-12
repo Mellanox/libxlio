@@ -953,11 +953,9 @@ bool sockinfo::detach_receiver(flow_tuple_with_local_if &flow_key, rfs_rule **ru
 
     // The caller can have supplied a key in the map itself.
     auto detached_key = flow_key;
-    if (p_ring) {
-        unlock_rx_q();
-        p_ring->detach_flow(detached_key, this, rule_extract);
-        lock_rx_q();
-    }
+    unlock_rx_q();
+    p_ring->detach_flow(detached_key, this, rule_extract);
+    lock_rx_q();
 
     // An attach can rehash the map while the socket lock is dropped. Re-find the
     // association so a concurrent detach cannot release its device reservation twice.

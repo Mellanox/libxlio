@@ -283,7 +283,7 @@ public:
     bool attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
                             const tcp_syn_admission &admission);
     bool promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
-    bool retire_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
+    bool has_tcp_registration(const tcp_syn_admission &admission) const;
     bool release_listener_match(const l4_rule_scope &scope, const sock_addr &key,
                                 bool withdraw_listener = false);
     void destroy_listener_rule(rfs_rule *rule);

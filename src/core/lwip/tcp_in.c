@@ -527,12 +527,6 @@ static err_t tcp_timewait_input(struct tcp_pcb *pcb, tcp_in_data *in_data)
 #endif
         reusable &= (pcb->syn_tw_handled_cb != NULL);
         if (reusable) {
-            if (!pcb->listen_sock) {
-                /* A managed listener can be replaced during TIME_WAIT. Retire
-                 * this incarnation. A retransmitted SYN selects the current owner. */
-                tcp_abandon(pcb, 0);
-                return pcb->syn_tw_handled_cb(NULL, pcb);
-            }
             return tcp_pcb_reuse(pcb, in_data);
         } else {
             /* RFC 6191: Otherwise, silently drop the incoming SYN segment... */

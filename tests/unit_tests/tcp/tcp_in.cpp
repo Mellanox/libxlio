@@ -345,31 +345,34 @@ TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
     EXPECT_EQ(&admission, seen.selected);
 }
 
-TEST(tcp_in, reusable_time_wait_connection_retires_without_accessing_old_listener)
+TEST(tcp_in, eligible_time_wait_syn_reuses_closed_child_and_sends_syn_ack)
 {
     register_noop_free_hooks();
     tcp_pcb child {};
     init_established_pcb(child);
+    enable_ack_output(child);
     child.private_state = TIME_WAIT;
-    child.listen_sock = nullptr;
-    unsigned retirements = 0;
-    child.my_container = &retirements;
-    child.syn_tw_handled_cb = [](void *listener, tcp_pcb *retired) -> err_t {
-        EXPECT_EQ(nullptr, listener);
-        EXPECT_EQ(CLOSED, get_tcp_state(retired));
-        ++*static_cast<unsigned *>(retired->my_container);
-        return ERR_ABRT;
+    unsigned reuses = 0;
+    child.listen_sock = &reuses;
+    child.syn_tw_handled_cb = [](void *listener, tcp_pcb *reused) -> err_t {
+        EXPECT_EQ(SYN_RCVD, get_tcp_state(reused));
+        ++*static_cast<unsigned *>(listener);
+        return ERR_OK;
     };
 
     test_rx_packet old_syn;
     inject_ack(child, old_syn, 0, child.rcv_nxt - 1, 65535, TCP_SYN);
     EXPECT_EQ(TIME_WAIT, get_tcp_state(&child));
-    EXPECT_EQ(0U, retirements);
+    EXPECT_EQ(0U, reuses);
+    EXPECT_TRUE(g_ack_packets.empty());
 
     test_rx_packet new_syn;
-    inject_ack(child, new_syn, 0, child.rcv_nxt + 1, 65535, TCP_SYN);
-    EXPECT_EQ(CLOSED, get_tcp_state(&child));
-    EXPECT_EQ(1U, retirements);
+    const auto seq = child.rcv_nxt + 1;
+    inject_ack(child, new_syn, 0, seq, 65535, TCP_SYN);
+    EXPECT_EQ(1U, reuses);
+    ASSERT_EQ(1U, g_ack_packets.size());
+    EXPECT_EQ(TCP_SYN | TCP_ACK, g_ack_packets.front().flags);
+    EXPECT_EQ(seq + 1, g_ack_packets.front().ackno);
 }
 
 TEST(tcp_in, one_data_segment_sends_ack_on_fast_timer)

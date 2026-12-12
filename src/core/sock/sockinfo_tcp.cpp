@@ -1098,9 +1098,7 @@ bool sockinfo_tcp::prepare_to_close(bool process_shutdown /* = false */)
         // 1. In fd_collection::del_sockfd after this method is done.
         // 2. In handle_close when fd_collection::del_sockfd is finished and we remove the
         //    socket from epfds.
-        if (is_incoming() && m_pcb.listen_sock) {
-            m_pcb.syn_tw_handled_cb = &sockinfo_tcp::syn_received_timewait_cb;
-        }
+        m_pcb.syn_tw_handled_cb = &sockinfo_tcp::syn_received_timewait_cb;
     }
 
     unlock_tcp_con();
@@ -3790,27 +3788,6 @@ bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
     return false;
 }
 
-bool sockinfo_tcp::retire_tcp_child()
-{
-    auto it = m_rx_flow_map.begin();
-    if (it == m_rx_flow_map.end()) {
-        return false;
-    }
-    auto *slave = dynamic_cast<ring_slave *>(it->second);
-    if (!slave) {
-        return false;
-    }
-    auto flow = it->first;
-    // The old fd can hold unread data after a TIME_WAIT tuple becomes reusable. Leave
-    // its device/CQ reservation in place and drop only delivery to the old incarnation.
-    // A later close then releases that reservation without touching a replacement RFS.
-    it->second = nullptr;
-    unlock_rx_q();
-    bool retired = slave->retire_tcp_child(flow, this);
-    lock_rx_q();
-    return retired;
-}
-
 bool sockinfo_tcp::promote_tcp_child(bool &found)
 {
     found = !m_rx_flow_map.empty();
@@ -4726,15 +4703,6 @@ err_t sockinfo_tcp::syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb)
     return ERR_OK;
 }
 
-err_t sockinfo_tcp::retire_tcp_timewait_cb(void *, struct tcp_pcb *pcb)
-{
-    auto *child = static_cast<sockinfo_tcp *>(pcb->my_container);
-    // The old file descriptor can still own unread data. Remove only this incarnation's
-    // steering so that the next SYN can select the current listener on its actual ring.
-    child->retire_tcp_child();
-    return ERR_ABRT;
-}
-
 err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
                                          const tcp_syn_admission *admission)
 {
@@ -4782,12 +4750,6 @@ err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
 
     if (admission && is_new_offloaded) {
         is_new_offloaded = new_sock->attach_tcp_pending(*admission);
-        if (is_new_offloaded) {
-            // TIME_WAIT must not reuse a withdrawn listener, even when its application
-            // still owns the old descriptor and is reading the final response.
-            newpcb->listen_sock = nullptr;
-            newpcb->syn_tw_handled_cb = &sockinfo_tcp::retire_tcp_timewait_cb;
-        }
     }
 
     /* This can happen if there is no route back to the syn sender. So we just need to ignore it.

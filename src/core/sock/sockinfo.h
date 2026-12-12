@@ -547,8 +547,6 @@ protected:
     rx_net_device_map_t m_rx_nd_map;
     // Map each logical receive flow, including its local ingress address, to its ring. A
     // listener uses the keys to detach its registrations. A child stores its exact wire tuple.
-    // When a TIME_WAIT child retires its steering, the null ring preserves the key so close
-    // can release the device reservation without detaching a replacement connection.
     rx_flow_map_t m_rx_flow_map;
     rx_ring_map_t m_rx_ring_map; // CQ map
     lock_mutex_recursive m_rx_ring_map_lock;

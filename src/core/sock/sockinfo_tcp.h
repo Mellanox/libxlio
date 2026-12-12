@@ -477,7 +477,6 @@ private:
     bool attach_tcp_listen_rules(bool ip_transparent);
     bool attach_tcp_pending(const tcp_syn_admission &admission);
     bool promote_tcp_child(bool &found);
-    bool retire_tcp_child();
     bool prepare_listen_to_close();
     void remove_received_syn_socket(sockinfo_tcp *accepted);
     void accept_connection_xlio_socket(sockinfo_tcp *new_sock);
@@ -494,7 +493,6 @@ private:
     // is already created by lwip, but no sockinfo instance is created yet at this stage
     static err_t syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
                                       const tcp_syn_admission *admission);
-    static err_t retire_tcp_timewait_cb(void *arg, struct tcp_pcb *pcb);
     static err_t syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb);
 
     static err_t syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb,
