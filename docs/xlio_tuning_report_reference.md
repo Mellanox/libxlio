@@ -105,6 +105,12 @@ The report always contains these sections in this order:
 6. **Socket Summary** — socket counts, offload status, listen stats
 7. **Performance Indicators** — derived metrics with thresholds
 
+### Transparent TCP bind plan
+
+The effective configuration section also reports `tcp_bind_plan_source` as disabled, awaiting the first transparent listen, manual, or kernel. With Envoy, the source stays pending until a worker first registers an eligible transparent listener. Reading the report never starts discovery. Once published, `tcp_bind_plan_status`, `tcp_bind_plan_diagnostic` and the `tcp_bind_plan_entry` records describe the immutable policy. Each record identifies its target, interface, wire port, source and destination CIDRs and rule origin. Wire port zero covers all TCP destination ports. An automatic target port of zero preserves the wire port. A `tcp_bind_plan_fallback_exclusion` identifies a device and port range where an explicit firewall drop prevents a broad bind-port fallback. Each `except` interface lies outside this exclusion.
+
+The process counters count additional physical listener rules installed, listener registrations, new pending connections admitted, packets that reached an additional software listener key and matched no eligible listener, and incomplete listener installations. These totals survive socket teardown. Packets filtered before reaching XLIO are visible in device or kernel counters.
+
 ### Effective Config Format
 Each non-default parameter is printed as:
 ```

@@ -184,10 +184,17 @@ bool rfs_uc_tcp_gro::add_packet(mem_buf_desc_t *mem_buf_desc, void *payload_ptr,
     return true;
 }
 
+void rfs_uc_tcp_gro::release_gro()
+{
+    if (m_b_reserved) {
+        m_p_gro_mgr->remove_stream(this);
+    }
+}
+
 void rfs_uc_tcp_gro::flush(void *pv_fd_ready_array)
 {
-    flush_gro_desc(pv_fd_ready_array);
     m_b_reserved = false;
+    flush_gro_desc(pv_fd_ready_array);
 }
 
 struct __attribute__((packed)) tcphdr_ts {
@@ -243,11 +250,12 @@ void rfs_uc_tcp_gro::flush_gro_desc(void *pv_fd_ready_array)
     cq_stats.n_rx_gro_frags += m_gro_desc.buf_count;
     cq_stats.n_rx_gro_bytes += m_gro_desc.p_first->lwip_pbuf.tot_len;
 
-    if (!rfs_uc::rx_dispatch_packet(m_gro_desc.p_first, pv_fd_ready_array)) {
-        m_p_ring_simple->reclaim_recv_buffers_no_lock(m_gro_desc.p_first);
-    }
-
+    auto *first = m_gro_desc.p_first;
+    auto *ring = m_p_ring_simple;
     m_b_active = false;
+    if (!rfs_uc::rx_dispatch_packet(first, pv_fd_ready_array)) {
+        ring->reclaim_recv_buffers_no_lock(first);
+    }
 }
 
 void rfs_uc_tcp_gro::init_gro_desc(mem_buf_desc_t *mem_buf_desc, uint16_t ip_tot_len_pkt,

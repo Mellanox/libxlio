@@ -277,7 +277,9 @@ static inline route_val *find_route_val(route_table_t &table, const ip_address &
         }
     }
 
-    return found;
+    // A throw route wins the prefix lookup within its table, then Linux continues with
+    // the next matching policy rule. Do not fall back to a shorter prefix in this table.
+    return found && found->get_type() == RTN_THROW ? nullptr : found;
 }
 
 bool route_table_mgr::route_resolve(IN route_rule_table_key key, OUT route_result &res)

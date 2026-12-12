@@ -49,6 +49,9 @@ public:
 
     void flush(void *pv_fd_ready_array);
 
+protected:
+    void release_gro();
+
 private:
     inline void flush_gro_desc(void *pv_fd_ready_array);
     inline bool add_packet(mem_buf_desc_t *mem_buf_desc, void *payload_ptr, tcphdr *p_tcp_h);
@@ -59,7 +62,11 @@ private:
 
     gro_mgr *m_p_gro_mgr;
     ring_simple *m_p_ring_simple;
+    // True when m_gro_desc holds a packet chain for delivery. Flush clears this flag before
+    // it calls the receiving socket, which can retire the stream during delivery.
     bool m_b_active;
+    // True when this stream has a slot in the GRO manager's current batch. A retiring child
+    // removes its slot and flushes its packets before releasing its receive steering object.
     bool m_b_reserved;
     struct gro_mem_buf_desc m_gro_desc;
     uint32_t m_n_buf_max;

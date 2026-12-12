@@ -8,6 +8,7 @@
 #define RING_SLAVE_H_
 
 #include "ring.h"
+#include "tcp_listener_rule.h"
 #include <memory>
 #include "dev/net_device_table_mgr.h"
 #include "util/sock_addr.h"
@@ -206,12 +207,18 @@ inline bool operator==(flow_spec_4t_key_ipv6 const &key1, flow_spec_4t_key_ipv6 
 }
 
 struct counter_and_ibv_flows {
-    int counter;
+    // Number of active references to this hardware match. Each managed listener registration
+    // and each pending child holds one. An established 3T child keeps its reference.
+    // The ring destroys the hardware rule after the final release.
+    int counter = 0;
+    // Handle of the NIC rule shared by these references. The ring destroys the rule using this
+    // handle after the last listener or child releases its reference.
     rfs_rule *rfs_rule_holder = nullptr;
 };
 
 typedef std::unordered_map<sock_addr, struct counter_and_ibv_flows> rule_filter_map_t;
 
+class tcp_listener_claims;
 class ring_slave;
 
 template <typename KEY4T, typename KEY2T, typename HDR> class steering_handler {
@@ -238,6 +245,10 @@ private:
     typedef std::unordered_map<KEY4T, rfs *> flow_spec_4t_map;
     typedef std::unordered_map<KEY2T, rfs *> flow_spec_2t_map;
 
+    friend class ring_slave;
+    // Maps TCP wire endpoints to their receive flow steering objects on this ring. Receive
+    // first looks up the exact client and service endpoints. For an IPv4 listener it then
+    // tries the local endpoint, the wildcard address with the wire port, and the all-port key.
     flow_spec_4t_map m_flow_tcp_map;
     flow_spec_4t_map m_flow_udp_uc_map;
     flow_spec_2t_map m_flow_udp_mc_map;
@@ -263,6 +274,20 @@ public:
     virtual bool is_up() = 0;
     virtual void inc_tx_retransmissions_stats(ring_user_id_t id) override;
     bool rx_process_buffer(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
+    bool attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
+                             const std::vector<tcp_listener_interface> &interfaces,
+                             bool ip_transparent, bool &local_ok,
+                             std::vector<flow_tuple_with_local_if> &attached);
+    bool acquire_listener_match(rfs &builder, const sock_addr &bound, const tcp_rule_scope &scope,
+                                const sock_addr &destination, counter_and_ibv_flows *&record);
+    bool dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready);
+    bool attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
+                            const tcp_syn_admission &admission);
+    bool promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
+    bool retire_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
+    bool release_listener_match(const tcp_rule_scope &scope, const sock_addr &key,
+                                bool withdraw_listener = false);
+    void destroy_listener_rule(rfs_rule *rule);
     virtual void inc_cq_moderation_stats() = 0;
 
     virtual bool attach_flow(flow_tuple &flow_spec_5t, sockinfo *sink,
@@ -297,7 +322,29 @@ protected:
     // rule in the HW. So the hash map below keeps track of the number of sockets per rule so we
     // know when to call ibv_attach and ibv_detach
     rule_filter_map_t m_l2_mc_ip_attach_map;
-    rule_filter_map_t m_tcp_dst_port_attach_map;
+    // The outer key groups shared TCP rules on this ring by their hardware match scope.
+    // It contains the client IPv4 network and prefix length, the service prefix length,
+    // the worker's source-port mask and value, and the hardware priority. The value for one
+    // tcp_rule_scope is a rule_filter_map_t with every destination that shares these criteria.
+    // The key at this second level is a sock_addr. It contains the
+    // address family, the masked destination network and the TCP wire port. The address
+    // and port are in network byte order. Port zero matches all destination ports.
+    //
+    // A managed local bind accepts any client network. Its outer key uses a /32 destination
+    // prefix and local priority. Its inner key selects AF_INET, the local address and bound
+    // port. A plan entry supplies the two prefixes and uses fixed-port or all-port priority.
+    // Its inner key selects AF_INET, the masked service network and the wire port or zero.
+    // Legacy shared TCP rules use the default outer scope and their existing endpoint keys.
+    //
+    // Each inner value is a counter_and_ibv_flows. It holds one NIC rule and the number
+    // of registrations and children that still use that rule. A listener acquires
+    // one reference per registration and releases it on withdrawal. A pending child acquires
+    // its own reference to the match that admitted the SYN. In 3T mode the child keeps it
+    // through teardown. In 5T mode the child releases it after installing its exact rule.
+    // The last hardware reference destroys the NIC rule and erases its destination entry.
+    // The last listener withdrawal separately releases the wire-port claim on the device.
+    // The ring erases the outer scope when its inner map is empty.
+    std::unordered_map<tcp_rule_scope, rule_filter_map_t> m_tcp_dst_port_attach_map;
     rule_filter_map_t m_udp_uc_dst_port_attach_map;
 
     multilock m_lock_ring_rx;
@@ -307,6 +354,9 @@ protected:
     descq_t m_zc_pool;
     transport_type_t m_transport_type; /* transport ETH/IB */
     std::unique_ptr<ring_stats_t> m_p_ring_stat;
+    // Non-owning pointer to the network device's registry. A simple ring sets this pointer
+    // at construction and uses it to register and withdraw owners of transparent wire ports.
+    tcp_listener_claims *m_listener_claims = nullptr;
     uint16_t m_vlan;
     bool m_flow_tag_enabled;
     const bool m_b_sysvar_eth_mc_l2_only_rules;
@@ -315,7 +365,9 @@ protected:
     template <typename KEY4T, typename KEY2T, typename HDR> friend class steering_handler;
 
 private:
-    uint8_t padding[58] = {}; // make class size up to a whole cache line
+    // Fills the last cache line of the base class. The size check below requires the complete
+    // ring_slave object to occupy a whole number of 64-byte cache lines.
+    uint8_t padding[50] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");

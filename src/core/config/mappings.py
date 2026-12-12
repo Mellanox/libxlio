@@ -40,6 +40,8 @@ config_mapping = {
     "network.protocols.tcp.rto_floor_msec": "XLIO_TCP_RTO_FLOOR_MSEC",
     "network.protocols.tcp.timer_msec": "XLIO_TCP_TIMER_RESOLUTION_MSEC",
     "network.protocols.tcp.timestamps": "XLIO_TCP_TIMESTAMP_OPTION",
+    "network.protocols.tcp.transparent.bind_plan_file": "XLIO_TCP_BIND_PLAN_FILE",
+    "network.protocols.tcp.transparent.enable": "XLIO_TCP_TRANSPARENT_ENABLE",
     "network.protocols.tcp.wmem": "XLIO_TCP_SEND_BUFFER_SIZE",
     "network.timing.hw_ts_conversion": "XLIO_HW_TS_CONVERSION",
     

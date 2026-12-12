@@ -8,6 +8,7 @@
 #include "config.h"
 #endif
 
+#include "dev/tcp_listener_rule.h"
 #include <sock/sockinfo.h>
 #include <sock/sock-redirect.h>
 #include <sock/sockinfo_tcp.h>
@@ -147,9 +148,20 @@ int app_conf::proc_envoy(int __op, int __fd)
 }
 #endif /* DEFINED_ENVOY */
 
+static void log_worker_listener(sockinfo *si, int parent_fd, int worker_id)
+{
+    if (g_vlogger_level < VLOG_DEBUG || g_p_app->type != APP_ENVOY) {
+        return;
+    }
+    auto *listener = dynamic_cast<sockinfo_tcp *>(si);
+    if (!listener || !listener->is_ip_transparent() || !listener->tcp_rules_ready()) {
+        return;
+    }
+    log_tcp_listener_steering(*listener, parent_fd, worker_id);
+}
+
 static int init_worker(int worker_id, int listen_fd)
 {
-    NOT_IN_USE(worker_id);
     app_logdbg("worker: %d fd: %d", worker_id, listen_fd);
 
     int ret = 0;
@@ -181,6 +193,9 @@ static int init_worker(int worker_id, int listen_fd)
             child_sock_fd_api = p_fd_collection->get_sockfd(listen_fd);
             if (child_sock_fd_api) {
                 ret = child_sock_fd_api->listen(child_sock_fd_api->m_back_log);
+                if (ret == 0) {
+                    log_worker_listener(child_sock_fd_api, parent_fd, worker_id);
+                }
             }
             return ret;
         }
@@ -231,6 +246,7 @@ static int init_worker(int worker_id, int listen_fd)
                 if (ret < 0) {
                     app_logerr("Listen error");
                 } else {
+                    log_worker_listener(child_sock_fd_api, parent_fd, worker_id);
                     app_logdbg("Listen success");
                 }
             }

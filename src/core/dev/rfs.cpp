@@ -157,14 +157,6 @@ bool rfs::add_sink(sockinfo *p_sink)
 
     rfs_logfunc("called with sink (%p)", p_sink);
 
-#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
-    if (g_p_app->type != APP_NONE && g_p_app->add_second_4t_rule) {
-        // if 4 tuple rules per worker is 2, no need to add same sink
-        // second time
-        return true;
-    }
-#endif
-
     // Check all sinks list array if already exists.
     for (i = 0; i < m_n_sinks_list_entries; ++i) {
         if (m_sinks_list[i] == p_sink) {
@@ -264,6 +256,12 @@ bool rfs::attach_flow(sockinfo *sink)
 #endif
     }
 
+#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
+    // The second partition adds hardware to the same existing worker registration.
+    if (g_p_app->type != APP_NONE && g_p_app->add_second_4t_rule) {
+        return true;
+    }
+#endif
     if (sink) {
         ret = add_sink(sink);
     } else {
@@ -335,6 +333,27 @@ rfs_rule *rfs::create_rule(xlio_tir *tir, const flow_tuple &flow_spec)
 
 #endif /* DEFINED_UTLS */
 
+rfs_rule *rfs::create_listener_rule(const tcp_rule_scope &scope, const sock_addr &key)
+{
+    m_match_mask.src.ipv4 = scope.source_prefix ? UINT32_MAX << (32 - scope.source_prefix) : 0;
+    m_match_mask.dst.ipv4 =
+        scope.destination_prefix ? UINT32_MAX << (32 - scope.destination_prefix) : 0;
+    m_match_value.src.ipv4 = ntohl(scope.source);
+    m_match_value.dst.ipv4 = ntohl(key.get_ip_addr().get_in_addr());
+    m_match_mask.dst_port = key.get_in_port() ? UINT16_MAX : 0;
+    m_match_value.dst_port = ntohs(key.get_in_port());
+    m_match_mask.src_port = scope.worker_mask;
+    m_match_value.src_port = scope.worker_value;
+    m_priority = scope.priority;
+    if (!create_flow()) {
+        return nullptr;
+    }
+    auto *handle = m_rfs_flow;
+    m_rfs_flow = nullptr;
+    m_b_tmp_is_attached = false;
+    return handle;
+}
+
 bool rfs::create_flow()
 {
     if (!m_p_ring_simple) {
@@ -358,7 +377,7 @@ bool rfs::create_flow()
     }
 
     m_b_tmp_is_attached = true;
-    m_p_ring_simple->m_p_ring_stat->n_rx_steering_rules++;
+    __atomic_fetch_add(&m_p_ring_simple->m_p_ring_stat->n_rx_steering_rules, 1U, __ATOMIC_RELAXED);
 
     rfs_logdbg("Create RFS flow succeeded, Tag: %" PRIu32 ", Flow: %s", m_flow_tag_id,
                m_flow_tuple.to_str().c_str());
@@ -395,7 +414,8 @@ bool rfs::destroy_flow(rfs_rule **rule_extract)
     rfs_logdbg("Destroy RFS flow succeeded, Tag: %" PRIu32 ", Flow: %s", m_flow_tag_id,
                m_flow_tuple.to_str().c_str());
 
-    m_p_ring_simple->m_p_ring_stat->n_rx_steering_rules -= n_rx_steering_rules;
+    __atomic_fetch_sub(&m_p_ring_simple->m_p_ring_stat->n_rx_steering_rules, n_rx_steering_rules,
+                       __ATOMIC_RELAXED);
 
     return true;
 }

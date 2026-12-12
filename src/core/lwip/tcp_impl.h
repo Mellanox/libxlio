@@ -53,6 +53,8 @@ void tcp_slowtmr(struct tcp_pcb *pcb, int64_t timer_now_us);
 void tcp_fasttmr(struct tcp_pcb *pcb);
 
 void L3_level_tcp_input(struct pbuf *p, struct tcp_pcb *pcb);
+void L3_level_tcp_input_admitted(struct pbuf *p, struct tcp_pcb *pcb,
+                                 const struct tcp_syn_admission *admission);
 
 /* Used within the TCP code only: */
 struct tcp_pcb *tcp_alloc(u8_t prio);
@@ -198,10 +200,10 @@ PACK_STRUCT_END
             (ret) = ERR_ARG;                                                                       \
     } while (0)
 
-#define TCP_EVENT_SYN_RECEIVED(pcb, p_npcb, ret)                                                   \
+#define TCP_EVENT_SYN_RECEIVED(pcb, p_npcb, admission, ret)                                        \
     do {                                                                                           \
         if ((pcb)->syn_handled_cb != NULL)                                                         \
-            (ret) = (pcb)->syn_handled_cb((pcb)->callback_arg, (p_npcb));                          \
+            (ret) = (pcb)->syn_handled_cb((pcb)->callback_arg, (p_npcb), (admission));             \
         else                                                                                       \
             (ret) = ERR_ARG;                                                                       \
     } while (0)
