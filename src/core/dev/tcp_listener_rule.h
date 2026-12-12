@@ -16,15 +16,12 @@ class ring_slave;
 class sockinfo_tcp;
 class rfs_rule;
 
-// Exact children retain priority 1. A live listener on a competing ring must win over
-// every child-retained listener match. Within either band, local precedes fixed and any.
+// Lower numbers win in hardware. An ordinary local listener precedes both transparent
+// matches. A transparent fixed-port match precedes a transparent all-port match.
 enum tcp_listener_priority : uint16_t {
-    tcp_live_local = 2,
-    tcp_live_fixed = 4,
-    tcp_live_any = 5,
-    tcp_base_local = 6,
-    tcp_base_fixed = 7,
-    tcp_base_any = 8
+    tcp_listener_local = 2,
+    tcp_listener_fixed = 4,
+    tcp_listener_any = 5
 };
 void log_tcp_listener_steering(sockinfo_tcp &listener, int parent_fd, int worker_id);
 
@@ -64,7 +61,7 @@ struct tcp_rule_scope {
     // when its source port, masked with worker_mask, equals this value.
     uint16_t worker_value = 0;
     // Hardware priority of this match. The NIC selects the lower number when rules overlap.
-    // The ring keeps base rules at different priorities in separate map entries.
+    // The ring keeps rules at different priorities in separate map entries.
     uint16_t priority = 0;
     // Number of leading bits to compare in the client IPv4 address. Zero accepts any client.
     // The rule builder uses this length to set the source-address mask in hardware.

@@ -554,7 +554,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                             (logical && logical->get_local_if() != r.local_if)) {
                             return false;
                         }
-                        release_listener_match(r.scope, r.destination, r.listener);
+                        release_listener_match(r.scope, r.destination, true);
                         return true;
                     });
                 if (first == regs.end()) {

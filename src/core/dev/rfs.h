@@ -91,7 +91,7 @@ protected:
     // admitting match. A 3T child retains it. A 5T child deletes it after installing its own rule.
     rfs_rule_filter *m_p_rule_filter;
     // Primary NIC rule handle for this RFS. A listener builder transfers its handle to the
-    // counted map or the device claim. A promoted 5T child keeps its exact handle here.
+    // ring's counted map. A promoted 5T child keeps its exact handle here.
     rfs_rule *m_rfs_flow = nullptr;
     // Array of registered sockets for normal RFS dispatch. Promotion adds the managed child
     // as a sink. During the handshake the child RFS sends packets to the admitting listener.
@@ -109,7 +109,7 @@ protected:
     uint16_t m_priority = 3U;
 
     // True when this RFS must account for an installed rule during detach or destruction.
-    // A listener builder clears it when the counted map or device claim takes the handle.
+    // A listener builder clears it when the ring takes ownership of the handle.
     bool m_b_tmp_is_attached;
 
     // Header values the NIC compares under m_match_mask. For a managed listener these include

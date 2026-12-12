@@ -14,7 +14,7 @@ struct tuning_report_counters_t {
     std::atomic<uint64_t> socket_offloaded_destructor_counter {0};
     std::atomic<uint64_t> socket_non_offloaded_destructor_counter {0};
     std::atomic<uint32_t> tcp_timer_consecutive_skips_max {0};
-    // Count each additional base hardware rule when its first registration acquires it.
+    // Count each additional listener hardware rule when its first registration acquires it.
     // The report keeps the total after a ring removes a rule. Reuse of a live rule adds nothing.
     std::atomic<uint64_t> transparent_rules_installed {0};
     // Count successful additional listener registrations across rings and worker partitions.

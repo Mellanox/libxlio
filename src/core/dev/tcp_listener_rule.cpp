@@ -82,7 +82,7 @@ const tcp_syn_admission *tcp_listener_rfs::select(const mem_buf_desc_t *packet) 
 tcp_listener_rfs::~tcp_listener_rfs()
 {
     for (const auto &r : registrations) {
-        r.ring->release_listener_match(r.scope, r.destination, r.listener);
+        r.ring->release_listener_match(r.scope, r.destination, true);
     }
 }
 
@@ -212,7 +212,7 @@ void ring_slave::destroy_listener_rule(rfs_rule *rule)
 }
 
 bool ring_slave::release_listener_match(const tcp_rule_scope &scope, const sock_addr &key,
-                                        sockinfo_tcp *withdraw_listener)
+                                        bool withdraw_listener)
 {
     auto outer = m_tcp_dst_port_attach_map.find(scope);
     if (outer == m_tcp_dst_port_attach_map.end()) {
@@ -222,14 +222,13 @@ bool ring_slave::release_listener_match(const tcp_rule_scope &scope, const sock_
     if (inner == outer->second.end()) {
         return false;
     }
-    if (withdraw_listener) {
-        m_listener_claims->withdraw(inner->second.rfs_rule_holder, withdraw_listener);
+    if (withdraw_listener && scope.priority != tcp_listener_local) {
+        m_listener_claims->withdraw(key.get_in_port());
     }
     --inner->second.counter;
     vlog_printf(VLOG_DEBUG, "tcp-filter-release rule=%p priority=%u references=%d\n",
                 inner->second.rfs_rule_holder, scope.priority, inner->second.counter);
     if (inner->second.counter == 0) {
-        m_listener_claims->forget(inner->second.rfs_rule_holder);
         destroy_listener_rule(inner->second.rfs_rule_holder);
         outer->second.erase(inner);
         if (outer->second.empty()) {
@@ -239,7 +238,7 @@ bool ring_slave::release_listener_match(const tcp_rule_scope &scope, const sock_
     return true;
 }
 
-bool ring_slave::acquire_listener_match(rfs &builder, sockinfo_tcp *sink, const sock_addr &bound,
+bool ring_slave::acquire_listener_match(rfs &builder, const sock_addr &bound,
                                         const tcp_rule_scope &scope, const sock_addr &destination,
                                         counter_and_ibv_flows *&record)
 {
@@ -251,8 +250,8 @@ bool ring_slave::acquire_listener_match(rfs &builder, sockinfo_tcp *sink, const 
             physical.rfs_rule_holder = builder.create_listener_rule(scope, destination);
         }
         if (physical.rfs_rule_holder &&
-            m_listener_claims->acquire(physical.rfs_rule_holder, this, bound, scope, destination,
-                                       sink)) {
+            (scope.priority == tcp_listener_local ||
+             m_listener_claims->acquire(destination.get_in_port(), bound, get_if_index()))) {
             ++physical.counter;
             record = &physical;
             return true;
@@ -387,8 +386,8 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                 scope.source_prefix = entry->src_prefix;
                 scope.destination_prefix = entry->dst_prefix;
                 scope.worker_mask = (partitions - 1) * 2;
-                scope.priority =
-                    additional ? (port ? tcp_base_fixed : tcp_base_any) : tcp_base_local;
+                scope.priority = additional ? (port ? tcp_listener_fixed : tcp_listener_any)
+                                            : tcp_listener_local;
                 for (unsigned part = worker < 0 ? 0U : static_cast<unsigned>(worker);
                      part < partitions; part += workers) {
                     scope.worker_value = part * 2;
@@ -399,8 +398,7 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                         continue;
                     }
                     counter_and_ibv_flows *physical = nullptr;
-                    if (!acquire_listener_match(*listener, sink, bound, scope, destination,
-                                                physical)) {
+                    if (!acquire_listener_match(*listener, bound, scope, destination, physical)) {
                         ok = false;
                         break;
                     }
@@ -441,7 +439,7 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
         } else {
             while (regs.size() > before) {
                 const auto &r = regs.back();
-                release_listener_match(r.scope, r.destination, r.listener);
+                release_listener_match(r.scope, r.destination, true);
                 regs.pop_back();
             }
             if (regs.empty()) {
@@ -504,18 +502,6 @@ bool ring_slave::dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready)
 {
     auto &map = m_steering_ipv4.m_flow_tcp_map;
     const auto &dst = packet->rx.dst;
-    const auto *tcp = packet->rx.tcp.p_tcp_h;
-    if (tcp->syn && !tcp->ack && !tcp->rst && m_listener_claims &&
-        m_listener_claims->has_overlaps()) {
-        auto local = map.find(flow_spec_4t_key_ipv4(dst, sock_addr()));
-        if (local != map.end() && !dynamic_cast<tcp_listener_rfs *>(local->second)) {
-            // A local listener using legacy steering already won this tuple in hardware.
-            return local->second->rx_dispatch_packet(packet, ready);
-        }
-        if (!m_listener_claims->admits_syn(this, packet->rx.src, dst)) {
-            return false;
-        }
-    }
     const sock_addr candidates[] = {dst,
                                     sock_addr(AF_INET, &ip_address::any_addr(), dst.get_in_port()),
                                     sock_addr(AF_INET, &ip_address::any_addr(), 0)};

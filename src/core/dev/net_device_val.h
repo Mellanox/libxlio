@@ -148,8 +148,8 @@ typedef std::unordered_map<uint32_t, uint32_t> tc_class_priority_map;
  */
 class net_device_val {
 public:
-    // All simple receive rings on this network device share this registry. It checks which
-    // listener can accept a new SYN when rules on different rings match the same traffic.
+    // All simple receive rings on this network device share this registry. It lets workers
+    // share a transparent wire port and rejects a second bound endpoint for that port.
     tcp_listener_claims listener_claims;
     enum state { DOWN, UP, RUNNING, INVALID };
     enum bond_type { NO_BOND, ACTIVE_BACKUP, LAG_8023ad };
