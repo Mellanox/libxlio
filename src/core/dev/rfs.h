@@ -25,7 +25,7 @@ class sockinfo;
 
 class rfs_rule_filter {
 public:
-    rfs_rule_filter(rule_filter_map_t &map, const sock_addr &key, flow_tuple &flow_tuple)
+    rfs_rule_filter(shared_match_map &map, const sock_addr &key, flow_tuple &flow_tuple)
         : m_map(map)
         , m_key(key)
         , m_flow_tuple(flow_tuple)
@@ -33,7 +33,7 @@ public:
     }
     // The ring owns this map. The filter looks up the shared hardware handle and count
     // when a socket attaches or detaches.
-    rule_filter_map_t &m_map;
+    shared_match_map &m_map;
     // Destination used to find the rule in the ring map on each attach and detach.
     sock_addr m_key;
     // Match tuple used to prepare the hardware rule shared by users of this filter.
@@ -131,9 +131,8 @@ protected:
 
 private:
     rfs(); // I don't want anyone to use the default constructor
-    inline void prepare_filter_attach(int &filter_counter,
-                                      rule_filter_map_t::iterator &filter_iter);
-    inline void filter_keep_attached(rule_filter_map_t::iterator &filter_iter);
+    inline void prepare_filter_attach(int &filter_counter, shared_match_map::iterator &filter_iter);
+    inline void filter_keep_attached(shared_match_map::iterator &filter_iter);
     inline void prepare_filter_detach(int &filter_counter, bool decrease_counter);
 };
 

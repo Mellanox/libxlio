@@ -8,7 +8,7 @@
 #include "tcp_rx_log.h"
 #include "core/sock/sockinfo_tcp.h"
 
-rfs_tcp_connection::rfs_tcp_connection(flow_tuple &flow, tcp_shared_match &match,
+rfs_tcp_connection::rfs_tcp_connection(flow_tuple &flow, shared_match &match,
                                        const tcp_syn_admission &admission, sockinfo_tcp *child)
     : rfs_uc(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
     , m_additional(admission.additional)

@@ -24,8 +24,7 @@
 /**/
 /** inlining functions can only help if they are implemented before their usage **/
 /**/
-inline void rfs::prepare_filter_attach(int &filter_counter,
-                                       rule_filter_map_t::iterator &filter_iter)
+inline void rfs::prepare_filter_attach(int &filter_counter, shared_match_map::iterator &filter_iter)
 {
     // If filter flow, need to attach flow only if this is the first request for this specific group
     // (i.e. counter == 1)
@@ -39,21 +38,22 @@ inline void rfs::prepare_filter_attach(int &filter_counter,
         return;
     }
 
-    filter_counter = filter_iter->second.counter;
+    filter_counter = filter_iter->second.m_rule.counter;
     m_b_tmp_is_attached = (filter_counter > 1) || m_b_tmp_is_attached;
 }
 
-inline void rfs::filter_keep_attached(rule_filter_map_t::iterator &filter_iter)
+inline void rfs::filter_keep_attached(shared_match_map::iterator &filter_iter)
 {
     if (!m_p_rule_filter || filter_iter == m_p_rule_filter->m_map.end()) {
         return;
     }
 
     // save ibv_flow rule only for filter
-    filter_iter->second.rfs_rule_holder = m_rfs_flow;
-    rfs_logdbg(
-        "filter_keep_attached copying rfs_flow, Tag: %" PRIu32 ", Flow: %s, Ptr: %p, Counter: %d",
-        m_flow_tag_id, m_flow_tuple.to_str().c_str(), m_rfs_flow, filter_iter->second.counter);
+    filter_iter->second.m_rule.rfs_rule_holder = m_rfs_flow;
+    rfs_logdbg("filter_keep_attached copying rfs_flow, Tag: %" PRIu32
+               ", Flow: %s, Ptr: %p, Counter: %d",
+               m_flow_tag_id, m_flow_tuple.to_str().c_str(), m_rfs_flow,
+               filter_iter->second.m_rule.counter);
 }
 
 inline void rfs::prepare_filter_detach(int &filter_counter, bool decrease_counter)
@@ -64,21 +64,21 @@ inline void rfs::prepare_filter_detach(int &filter_counter, bool decrease_counte
         return;
     }
 
-    rule_filter_map_t::iterator filter_iter = m_p_rule_filter->m_map.find(m_p_rule_filter->m_key);
+    shared_match_map::iterator filter_iter = m_p_rule_filter->m_map.find(m_p_rule_filter->m_key);
     if (filter_iter == m_p_rule_filter->m_map.end()) {
         rfs_logdbg("No matching counter for filter");
         return;
     }
 
     if (decrease_counter) {
-        filter_iter->second.counter =
-            filter_iter->second.counter > 0 ? filter_iter->second.counter - 1 : 0;
-        rfs_logdbg("prepare_filter_detach decrement counter, Tag: %" PRIu32
-                   ", Flow: %s, Counter: %d",
-                   m_flow_tag_id, m_flow_tuple.to_str().c_str(), filter_iter->second.counter);
+        filter_iter->second.m_rule.counter =
+            filter_iter->second.m_rule.counter > 0 ? filter_iter->second.m_rule.counter - 1 : 0;
+        rfs_logdbg(
+            "prepare_filter_detach decrement counter, Tag: %" PRIu32 ", Flow: %s, Counter: %d",
+            m_flow_tag_id, m_flow_tuple.to_str().c_str(), filter_iter->second.m_rule.counter);
     }
 
-    filter_counter = filter_iter->second.counter;
+    filter_counter = filter_iter->second.m_rule.counter;
     // if we do not need to destroy rfs_rule, still mark this rfs as detached
     m_b_tmp_is_attached = (filter_counter == 0) && m_b_tmp_is_attached;
     if (filter_counter != 0) {
@@ -86,14 +86,14 @@ inline void rfs::prepare_filter_detach(int &filter_counter, bool decrease_counte
     }
 
     BULLSEYE_EXCLUDE_BLOCK_START
-    if (m_rfs_flow && m_rfs_flow != filter_iter->second.rfs_rule_holder) {
+    if (m_rfs_flow && m_rfs_flow != filter_iter->second.m_rule.rfs_rule_holder) {
         rfs_logerr("our assumption that there should be only one rule for filter group is wrong");
-    } else if (filter_iter->second.rfs_rule_holder) {
-        m_rfs_flow = filter_iter->second.rfs_rule_holder;
+    } else if (filter_iter->second.m_rule.rfs_rule_holder) {
+        m_rfs_flow = filter_iter->second.m_rule.rfs_rule_holder;
         rfs_logdbg("prepare_filter_detach copying rfs_flow, Tag: %" PRIu32
                    ", Flow: %s, Ptr: %p, Counter: %d",
                    m_flow_tag_id, m_flow_tuple.to_str().c_str(), m_rfs_flow,
-                   filter_iter->second.counter);
+                   filter_iter->second.m_rule.counter);
     }
     BULLSEYE_EXCLUDE_BLOCK_END
 }
@@ -224,7 +224,7 @@ bool rfs::attach_flow(sockinfo *sink)
 {
     bool ret;
     int filter_counter = 1;
-    rule_filter_map_t::iterator filter_iter;
+    shared_match_map::iterator filter_iter;
 
     prepare_filter_attach(filter_counter, filter_iter);
 

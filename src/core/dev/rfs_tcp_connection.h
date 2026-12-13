@@ -19,8 +19,8 @@ class rfs_tcp_connection : public rfs_uc {
     bool m_additional;
 
 public:
-    rfs_tcp_connection(flow_tuple &flow, tcp_shared_match &match,
-                       const tcp_syn_admission &admission, sockinfo_tcp *child);
+    rfs_tcp_connection(flow_tuple &flow, shared_match &match, const tcp_syn_admission &admission,
+                       sockinfo_tcp *child);
     ~rfs_tcp_connection() override;
     bool promote();
     void retire();
@@ -38,7 +38,7 @@ private:
     // The ring owns this match. A non-null pointer holds one hardware reference.
     // A 3T child keeps it until destruction. A 5T child releases it after its exact
     // rule is ready. Listener withdrawal can then proceed independently of the child.
-    tcp_shared_match *m_shared_match;
+    shared_match *m_shared_match;
     // Identifies the listener registration that admitted the SYN. On a later SYN the
     // ring checks this ID even if another listener now uses the same hardware match.
     uint64_t m_registration_id;

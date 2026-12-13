@@ -49,7 +49,7 @@ void ring_slave::withdraw_tcp_registration(const tcp_syn_admission &registration
         m_tcp_dst_port_attach_map.at(registration.scope).at(registration.destination));
 }
 
-void ring_slave::release_listener_match(tcp_shared_match &match)
+void ring_slave::release_listener_match(shared_match &match)
 {
     auto &rule = match.m_rule;
     --rule.counter;
@@ -72,9 +72,9 @@ bool ring_slave::acquire_listener_match(rfs &builder, const sock_addr &bound,
     auto outer = m_tcp_dst_port_attach_map.emplace(
         std::piecewise_construct, std::forward_as_tuple(scope), std::forward_as_tuple());
     auto &inner = outer.first->second;
-    std::pair<tcp_match_map::iterator, bool> match;
+    std::pair<shared_match_map::iterator, bool> match;
     try {
-        match = inner.emplace(destination, tcp_shared_match {});
+        match = inner.emplace(destination, shared_match {});
     } catch (const std::bad_alloc &) {
         if (outer.second) {
             m_tcp_dst_port_attach_map.erase(outer.first);
