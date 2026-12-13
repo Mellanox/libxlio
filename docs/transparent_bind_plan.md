@@ -4,6 +4,8 @@ An application sets `IP_TRANSPARENT` on its listening socket and binds the addre
 
 Set `IP_TRANSPARENT` before calling `listen()`. XLIO reads the option when it registers the listener’s receive rules. Detecting later changes to the option for transparent admission is unsupported, including changes through a duplicate file descriptor. Clearing the option leaves existing rules eligible to admit new connections. Setting it on an already registered ordinary listener does not add transparent rules.
 
+The published plan groups wire entries by listener address and port. It keeps discovered firewall DROP ranges separately because they also restrict fallback for ports with no listener entry. The tuning report lists each wire entry with its listener endpoint and origin.
+
 ## Choosing the source
 
 | Structured XLIO configuration | Legacy environment variable | Default |

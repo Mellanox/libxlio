@@ -17,7 +17,7 @@ constexpr size_t max_dump_bytes = 16U << 20;
 struct read_error : std::runtime_error {
     // Error number from a table operation or validation check. Discovery uses it to identify
     // an absent backend, a permission error, or a snapshot that needs a retry.
-    int code;
+    int m_code;
     read_error(const std::string &where, int ec);
 };
 void require(bool value, const char *reason);
@@ -26,10 +26,10 @@ class table_socket {
 public:
     // Interface that opened this socket. All reads and the final close use the same interface
     // so tests can supply kernel replies.
-    kernel_table_api &api;
+    kernel_table_api &m_api;
     // Descriptor owned by this object. The reader sends table requests through it, and the
     // destructor closes it on success or failure.
-    const int fd;
+    const int m_fd;
     table_socket(kernel_table_api &api, int domain, int type, int protocol);
     ~table_socket();
     table_socket(const table_socket &) = delete;
@@ -39,60 +39,60 @@ enum class field { source, destination, port, interface };
 struct condition {
     // Packet field that the compiler must test. It selects an address interval, a port
     // interval, or an ingress interface name.
-    field key;
+    field m_key;
     // lo is the first value that satisfies this numeric test before inversion, in host byte order.
     // hi is the last such value. The compiler uses both bounds to split a packet region.
-    uint32_t lo, hi;
+    uint32_t m_lo, m_hi;
     // True for a negated test. The compiler exchanges the matching and remaining packet
     // regions before it evaluates the next condition.
-    bool invert;
+    bool m_invert;
     // Exact ingress interface name for an interface test. The compiler compares this name with
     // the interfaces already included or excluded on the current path.
-    std::string name;
+    std::string m_name;
 };
 enum class action { next, accept, drop, jump, ret, capture, unsupported };
 struct rule {
     // Conditions that a packet must satisfy to reach the rule action. The compiler splits the
     // incoming region at each condition in sequence.
-    std::vector<condition> matches;
+    std::vector<condition> m_matches;
     // True when the decoder can exclude all IPv4 TCP traffic from this rule. The evaluator
     // proceeds directly to the next rule.
-    bool skip = false;
+    bool m_skip = false;
     // True when native nftables selects a TPROXY target and continues through the chain. A
     // terminating capture finishes this hook and proceeds to the next one.
-    bool continues = false;
+    bool m_continues = false;
     // True when the decoder finds an expression it cannot model. The evaluator withholds the
     // matching region if packets can reach that expression.
-    bool unknown = false;
+    bool m_unknown = false;
     // Action for packets that satisfy all known conditions. The evaluator can advance, branch,
     // return, select a target, or stop processing this region.
-    action verdict = action::next;
+    action m_verdict = action::next;
     // Destination chain for a jump. The decoder resolves its identifier so the evaluator can
     // find that chain in the combined tables.
-    std::string jump;
+    std::string m_jump;
     // TPROXY listener address in network byte order. The compiler copies it into each bind
     // entry that this rule produces.
-    uint32_t target_ip = 0;
+    uint32_t m_target_ip = 0;
     // TPROXY listener port in host byte order. The compiler preserves zero so a later listener
     // can match the original wire port.
-    uint16_t target_port = 0;
+    uint16_t m_target_port = 0;
     // Chain and rule identifier from the source table. It identifies the rule in diagnostics
     // and records the origin of each resulting bind entry.
-    std::string location;
+    std::string m_location;
 };
 struct chain {
     // Decoded firewall rules in kernel order. The evaluator follows this sequence and resumes
     // it after a jump returns.
-    std::vector<rule> rules;
+    std::vector<rule> m_rules;
     // True for a prerouting hook. The evaluator starts at eligible base chains and follows
     // jumps into regular chains.
-    bool base = false;
+    bool m_base = false;
     // Signed hook priority from the kernel. The evaluator visits lower values first and checks
     // alternative orders for supported ties.
-    int32_t priority = 0;
+    int32_t m_priority = 0;
     // True for a base chain whose default policy is DROP. Reaching its end or returning
     // directly from it discards the current region.
-    bool drop = false;
+    bool m_drop = false;
 };
 using chains = std::map<std::string, chain>;
 

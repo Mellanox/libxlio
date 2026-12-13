@@ -17,17 +17,17 @@ class manual_file {
 public:
     manual_file()
     {
-        int fd = mkstemp(path);
+        int fd = mkstemp(m_path);
         if (fd < 0) {
             throw std::runtime_error("mkstemp");
         }
         close(fd);
     }
-    ~manual_file() { unlink(path); }
-    void write(const std::string &contents) { std::ofstream(path) << contents; }
+    ~manual_file() { unlink(m_path); }
+    void write(const std::string &contents) { std::ofstream(m_path) << contents; }
     // Writable file name template that mkstemp replaces with a unique path. Tests pass this
     // path to the manual reader and remove the file after use.
-    char path[32] = "/tmp/xlio-plan-XXXXXX";
+    char m_path[32] = "/tmp/xlio-plan-XXXXXX";
 };
 
 const std::string entry =
@@ -45,22 +45,22 @@ std::string document(const std::string &listeners)
 TEST(transparent_bind_plan_validation, checks_interface_and_normalized_ipv4_subnets)
 {
     transparent_bind_plan plan;
-    plan.entries.emplace_back();
-    auto &rule = plan.entries.front();
-    rule.ifname = "sf-in";
-    rule.target_port = 15001;
-    rule.wire_port = 443;
-    rule.origin = "test rule";
-    rule.src_network = inet_addr("192.0.2.0");
-    rule.src_prefix = 24;
+    auto &listener = plan.listener_for(0, 15001);
+    listener.m_entries.emplace_back();
+    auto &rule = listener.m_entries.front();
+    rule.m_ifname = "sf-in";
+    rule.m_wire_port = 443;
+    rule.m_origin = "test rule";
+    rule.m_src_network = inet_addr("192.0.2.0");
+    rule.m_src_prefix = 24;
     EXPECT_NO_THROW(plan.validate());
-    rule.src_network = inet_addr("192.0.2.7");
+    rule.m_src_network = inet_addr("192.0.2.7");
     EXPECT_THROW(plan.validate(), std::invalid_argument);
-    rule.src_prefix = 32;
-    rule.dst_prefix = 33;
+    rule.m_src_prefix = 32;
+    rule.m_dst_prefix = 33;
     EXPECT_THROW(plan.validate(), std::invalid_argument);
-    rule.dst_prefix = 0;
-    rule.ifname = "sf*";
+    rule.m_dst_prefix = 0;
+    rule.m_ifname = "sf*";
     try {
         plan.validate();
         FAIL() << "Accepted invalid interface";
@@ -73,25 +73,23 @@ TEST(transparent_bind_plan_validation, distinct_interfaces_and_fixed_port_except
 {
     transparent_bind_plan plan;
     transparent_bind_plan_entry rule;
-    rule.ifname = "sf-in";
-    rule.target_port = 15001;
-    rule.wire_port = 443;
-    plan.entries.push_back(rule);
-    rule.target_port = 15002;
-    rule.ifname = "sf-out";
-    plan.entries.push_back(rule);
-    rule.target_port = 15003;
-    rule.ifname = "*";
-    rule.wire_port = 0;
-    plan.entries.push_back(rule);
+    rule.m_ifname = "sf-in";
+    rule.m_wire_port = 443;
+    plan.listener_for(0, 15001).m_entries.push_back(rule);
+    rule.m_ifname = "sf-out";
+    plan.listener_for(0, 15002).m_entries.push_back(rule);
+    rule.m_ifname = "*";
+    rule.m_wire_port = 0;
+    plan.listener_for(0, 15003).m_entries.push_back(rule);
     EXPECT_NO_THROW(plan.validate());
-    plan.entries.back().wire_port = 443;
+    plan.m_listeners.back().m_entries.back().m_wire_port = 443;
     EXPECT_THROW(plan.validate(), std::invalid_argument);
 }
 TEST(transparent_bind_plan_validation, rejects_plans_larger_than_the_entry_limit)
 {
     transparent_bind_plan plan;
-    plan.entries.resize(4097U);
+    plan.listener_for(0, 15001).m_entries.resize(4096U);
+    plan.listener_for(0, 15002).m_entries.emplace_back();
     try {
         plan.validate();
         FAIL() << "Accepted oversized plan";
@@ -114,13 +112,11 @@ TEST(transparent_bind_plan_cache_test, simultaneous_listeners_wait_for_one_compl
         gate.wait();
         transparent_bind_plan plan;
         transparent_bind_plan_entry next;
-        next.ifname = "*";
-        next.wire_port = 80;
-        next.target_port = 8080;
-        plan.entries.push_back(next);
-        next.wire_port = 443;
-        next.target_port = 8443;
-        plan.entries.push_back(next);
+        next.m_ifname = "*";
+        next.m_wire_port = 80;
+        plan.listener_for(0, 8080).m_entries.push_back(next);
+        next.m_wire_port = 443;
+        plan.listener_for(0, 8443).m_entries.push_back(next);
         return plan;
     };
     EXPECT_EQ(nullptr, cache.snapshot());
@@ -148,8 +144,8 @@ TEST(transparent_bind_plan_cache_test, simultaneous_listeners_wait_for_one_compl
     ASSERT_EQ(plan, cache.snapshot());
     EXPECT_EQ(plan, cache.get_plan(scan));
     EXPECT_EQ(1U, scans.load());
-    ASSERT_EQ(2U, plan->entries.size());
-    EXPECT_EQ(8443U, plan->entries[1].target_port);
+    ASSERT_EQ(2U, plan->entry_count());
+    EXPECT_EQ(8443U, plan->m_listeners.at(1).m_target_port);
 }
 TEST(transparent_bind_plan_cache_test, empty_denied_unsupported_and_exception_are_terminal)
 {
@@ -164,16 +160,16 @@ TEST(transparent_bind_plan_cache_test, empty_denied_unsupported_and_exception_ar
                 throw std::runtime_error("broken fixture");
             }
             transparent_bind_plan plan;
-            plan.status = status;
+            plan.m_status = status;
             return plan;
         };
         const auto *plan = cache.get_plan(scan);
-        EXPECT_EQ(status, plan->status);
+        EXPECT_EQ(status, plan->m_status);
         EXPECT_EQ(plan, cache.get_plan(scan));
         EXPECT_EQ(plan, cache.snapshot());
         EXPECT_EQ(1U, scans);
         if (status == transparent_bind_plan_status::failed) {
-            EXPECT_EQ("broken fixture", plan->diagnostic);
+            EXPECT_EQ("broken fixture", plan->m_diagnostic);
         }
     }
 }
@@ -185,7 +181,7 @@ TEST(transparent_bind_plan_cache_test, manual_plan_reads_once_and_matches_bound_
     file.write(document(listener("0.0.0.0", 15001, entry) + "," +
                         listener("192.0.2.1", 15002, any) + "," +
                         listener("192.0.2.2", 15002, "")));
-    transparent_bind_plan_cache cache(true, file.path);
+    transparent_bind_plan_cache cache(true, file.m_path);
     ASSERT_NE(nullptr, cache.snapshot());
     file.write("replaced");
     unsigned scans = 0;
@@ -194,23 +190,27 @@ TEST(transparent_bind_plan_cache_test, manual_plan_reads_once_and_matches_bound_
         return transparent_bind_plan();
     });
     EXPECT_EQ(0U, scans);
-    EXPECT_EQ(transparent_bind_plan_status::complete, plan->status) << plan->diagnostic;
-    EXPECT_TRUE(plan->manual);
-    ASSERT_EQ(2U, plan->entries.size());
-    auto &fixed = plan->entries[0];
+    EXPECT_EQ(transparent_bind_plan_status::complete, plan->m_status) << plan->m_diagnostic;
+    EXPECT_TRUE(plan->m_manual);
+    ASSERT_EQ(2U, plan->entry_count());
+    ASSERT_EQ(3U, plan->m_listeners.size());
+    EXPECT_TRUE(plan->m_listeners[2].m_entries.empty());
+    auto &fixed = plan->m_listeners[0].m_entries.at(0);
     uint16_t port = 0;
-    EXPECT_TRUE(plan->match_wire_port(fixed, 0, 15001, port));
+    EXPECT_TRUE(plan->match_wire_port(plan->m_listeners[0], fixed, 0, 15001, port));
     EXPECT_EQ(443, port);
-    EXPECT_EQ(inet_addr("10.1.2.0"), fixed.src_network);
-    EXPECT_EQ(24, fixed.src_prefix);
-    EXPECT_FALSE(plan->match_wire_port(fixed, inet_addr("192.0.2.1"), 15001, port));
-    EXPECT_FALSE(plan->match_wire_port(fixed, 0, 443, port));
-    auto &wild = plan->entries[1];
-    EXPECT_FALSE(plan->match_wire_port(wild, 0, 15002, port));
-    EXPECT_TRUE(plan->match_wire_port(wild, inet_addr("192.0.2.1"), 15002, port));
+    EXPECT_EQ(inet_addr("10.1.2.0"), fixed.m_src_network);
+    EXPECT_EQ(24, fixed.m_src_prefix);
+    EXPECT_FALSE(
+        plan->match_wire_port(plan->m_listeners[0], fixed, inet_addr("192.0.2.1"), 15001, port));
+    EXPECT_FALSE(plan->match_wire_port(plan->m_listeners[0], fixed, 0, 443, port));
+    auto &wild = plan->m_listeners[1].m_entries.at(0);
+    EXPECT_FALSE(plan->match_wire_port(plan->m_listeners[1], wild, 0, 15002, port));
+    EXPECT_TRUE(
+        plan->match_wire_port(plan->m_listeners[1], wild, inet_addr("192.0.2.1"), 15002, port));
     EXPECT_EQ(0, port);
-    EXPECT_EQ(0, wild.src_prefix);
-    EXPECT_EQ(32, wild.dst_prefix);
+    EXPECT_EQ(0, wild.m_src_prefix);
+    EXPECT_EQ(32, wild.m_dst_prefix);
 }
 TEST(transparent_bind_plan_cache_test,
      invalid_manual_files_fail_initialization_and_unreadable_files_skip_discovery)
@@ -257,15 +257,15 @@ TEST(transparent_bind_plan_cache_test,
     };
     for (const auto &s : invalid) {
         file.write(s);
-        EXPECT_THROW(transparent_bind_plan_cache(true, file.path), std::invalid_argument)
+        EXPECT_THROW(transparent_bind_plan_cache(true, file.m_path), std::invalid_argument)
             << s.substr(0, 200);
     }
     EXPECT_THROW(transparent_bind_plan_cache(true, "relative.json"), std::invalid_argument);
-    unlink(file.path);
-    transparent_bind_plan_cache missing(true, file.path);
+    unlink(file.m_path);
+    transparent_bind_plan_cache missing(true, file.m_path);
     EXPECT_EQ(transparent_bind_plan_source::unreadable_file, missing.source());
-    EXPECT_EQ(transparent_bind_plan_status::failed, missing.get_plan(scan)->status);
-    transparent_bind_plan_cache disabled(false, file.path);
+    EXPECT_EQ(transparent_bind_plan_status::failed, missing.get_plan(scan)->m_status);
+    transparent_bind_plan_cache disabled(false, file.m_path);
     EXPECT_EQ(transparent_bind_plan_source::disabled, disabled.source());
     EXPECT_EQ(nullptr, disabled.get_plan(scan));
     EXPECT_EQ(nullptr, disabled.snapshot());
@@ -278,7 +278,7 @@ TEST(transparent_bind_plan_cache_test,
     file.write(
         document(listener("0.0.0.0", 15001, "") + "," + listener("192.0.2.1", 15001, entry)));
     try {
-        transparent_bind_plan_cache cache(true, file.path);
+        transparent_bind_plan_cache cache(true, file.m_path);
         FAIL() << "Accepted conflicting listener declarations";
     } catch (const std::invalid_argument &err) {
         for (const auto *detail :
@@ -290,22 +290,20 @@ TEST(transparent_bind_plan_cache_test,
     auto *plan = cache.get_plan([] {
         transparent_bind_plan candidate;
         transparent_bind_plan_entry e;
-        e.ifname = "*";
-        e.wire_port = 80;
-        e.target_port = 15001;
-        e.origin = "first kernel rule";
-        candidate.entries.push_back(e);
-        e.wire_port = 443;
-        e.target_ip = inet_addr("192.0.2.1");
-        e.origin = "second kernel rule";
-        candidate.entries.push_back(e);
+        e.m_ifname = "*";
+        e.m_wire_port = 80;
+        e.m_origin = "first kernel rule";
+        candidate.listener_for(0, 15001).m_entries.push_back(e);
+        e.m_wire_port = 443;
+        e.m_origin = "second kernel rule";
+        candidate.listener_for(inet_addr("192.0.2.1"), 15001).m_entries.push_back(e);
         return candidate;
     });
-    EXPECT_EQ(transparent_bind_plan_status::failed, plan->status);
-    EXPECT_TRUE(plan->entries.empty());
+    EXPECT_EQ(transparent_bind_plan_status::failed, plan->m_status);
+    EXPECT_TRUE(plan->m_listeners.empty());
     EXPECT_FALSE(plan->allows_fallback("sf0", 15001));
-    EXPECT_NE(std::string::npos, plan->diagnostic.find("first kernel rule"));
-    EXPECT_NE(std::string::npos, plan->diagnostic.find("second kernel rule"));
+    EXPECT_NE(std::string::npos, plan->m_diagnostic.find("first kernel rule"));
+    EXPECT_NE(std::string::npos, plan->m_diagnostic.find("second kernel rule"));
 }
 
 TEST(transparent_bind_plan_cache_test,
@@ -315,26 +313,24 @@ TEST(transparent_bind_plan_cache_test,
     auto *plan = cache.get_plan([] {
         transparent_bind_plan candidate;
         transparent_bind_plan_entry e;
-        e.ifname = "*";
-        e.wire_port = 80;
-        e.target_port = 15001;
-        candidate.entries.push_back(e);
-        e.wire_port = 443;
-        e.origin = "rule A";
-        candidate.entries.push_back(e);
-        e.target_port = 15002;
-        e.ifname = "sf0";
-        e.origin = "rule B";
-        candidate.entries.push_back(e);
-        candidate.drops.push_back({"sf0", {}, 80, 80});
+        e.m_ifname = "*";
+        e.m_wire_port = 80;
+        candidate.listener_for(0, 15001).m_entries.push_back(e);
+        e.m_wire_port = 443;
+        e.m_origin = "rule A";
+        candidate.listener_for(0, 15001).m_entries.push_back(e);
+        e.m_ifname = "sf0";
+        e.m_origin = "rule B";
+        candidate.listener_for(0, 15002).m_entries.push_back(e);
+        candidate.m_drops.push_back({"sf0", {}, 80, 80});
         return candidate;
     });
-    EXPECT_EQ(transparent_bind_plan_status::failed, plan->status);
-    EXPECT_TRUE(plan->entries.empty());
-    EXPECT_TRUE(plan->drops.empty());
+    EXPECT_EQ(transparent_bind_plan_status::failed, plan->m_status);
+    EXPECT_TRUE(plan->m_listeners.empty());
+    EXPECT_TRUE(plan->m_drops.empty());
     EXPECT_FALSE(plan->allows_fallback("sf0", 443));
     for (const auto *detail : {"443", "rule A", "rule B", "15001", "15002", "sf0"}) {
-        EXPECT_NE(std::string::npos, plan->diagnostic.find(detail)) << plan->diagnostic;
+        EXPECT_NE(std::string::npos, plan->m_diagnostic.find(detail)) << plan->m_diagnostic;
     }
 }
 
@@ -345,22 +341,21 @@ TEST(transparent_bind_plan_cache_test, port_preserving_catch_all_checks_fixed_po
         auto *plan = cache.get_plan([&] {
             transparent_bind_plan candidate;
             transparent_bind_plan_entry redirect;
-            redirect.ifname = "*";
-            redirect.origin = "port-preserving target";
-            candidate.entries.push_back(redirect);
-            redirect.wire_port = 443;
-            redirect.target_port = target;
-            redirect.origin = "fixed redirect";
-            candidate.entries.push_back(redirect);
+            redirect.m_ifname = "*";
+            redirect.m_origin = "port-preserving target";
+            candidate.listener_for(0, 0).m_entries.push_back(redirect);
+            redirect.m_wire_port = 443;
+            redirect.m_origin = "fixed redirect";
+            candidate.listener_for(0, target).m_entries.push_back(redirect);
             return candidate;
         });
         if (target == 443) {
-            EXPECT_EQ(transparent_bind_plan_status::complete, plan->status);
-            EXPECT_EQ(2U, plan->entries.size());
+            EXPECT_EQ(transparent_bind_plan_status::complete, plan->m_status);
+            EXPECT_EQ(2U, plan->entry_count());
         } else {
-            EXPECT_EQ(transparent_bind_plan_status::failed, plan->status);
-            EXPECT_TRUE(plan->entries.empty());
-            EXPECT_NE(std::string::npos, plan->diagnostic.find("Conflicting wire port 443"));
+            EXPECT_EQ(transparent_bind_plan_status::failed, plan->m_status);
+            EXPECT_TRUE(plan->m_listeners.empty());
+            EXPECT_NE(std::string::npos, plan->m_diagnostic.find("Conflicting wire port 443"));
         }
     }
 }
@@ -368,43 +363,43 @@ TEST(transparent_bind_plan_cache_test, port_preserving_catch_all_checks_fixed_po
 TEST(transparent_bind_plan_cache_test, automatic_ip_and_preserved_wire_port_selection)
 {
     transparent_bind_plan plan;
+    transparent_bind_plan_listener listener;
     transparent_bind_plan_entry policy;
     uint16_t port = 0;
-    policy.wire_port = 443;
-    EXPECT_TRUE(plan.match_wire_port(policy, 0, 443, port));
+    policy.m_wire_port = 443;
+    EXPECT_TRUE(plan.match_wire_port(listener, policy, 0, 443, port));
     EXPECT_EQ(443, port);
-    EXPECT_FALSE(plan.match_wire_port(policy, 0, 80, port));
-    EXPECT_FALSE(plan.match_wire_port(policy, inet_addr("192.0.2.1"), 443, port));
-    policy.wire_port = 0;
-    EXPECT_TRUE(plan.match_wire_port(policy, 0, 8443, port));
+    EXPECT_FALSE(plan.match_wire_port(listener, policy, 0, 80, port));
+    EXPECT_FALSE(plan.match_wire_port(listener, policy, inet_addr("192.0.2.1"), 443, port));
+    policy.m_wire_port = 0;
+    EXPECT_TRUE(plan.match_wire_port(listener, policy, 0, 8443, port));
     EXPECT_EQ(8443, port);
-    policy.target_ip = inet_addr("192.0.2.1");
-    policy.target_port = 8000;
-    EXPECT_TRUE(plan.match_wire_port(policy, 0, 8000, port));
-    EXPECT_TRUE(plan.match_wire_port(policy, policy.target_ip, 8000, port));
-    EXPECT_FALSE(plan.match_wire_port(policy, inet_addr("192.0.2.2"), 8000, port));
+    listener.m_target_ip = inet_addr("192.0.2.1");
+    listener.m_target_port = 8000;
+    EXPECT_TRUE(plan.match_wire_port(listener, policy, 0, 8000, port));
+    EXPECT_TRUE(plan.match_wire_port(listener, policy, listener.m_target_ip, 8000, port));
+    EXPECT_FALSE(plan.match_wire_port(listener, policy, inet_addr("192.0.2.2"), 8000, port));
 }
 TEST(transparent_bind_plan_cache_test, fallback_never_shadows_another_targets_wire_port)
 {
     transparent_bind_plan plan;
     transparent_bind_plan_entry owner;
-    owner.ifname = "sf0";
-    owner.wire_port = 443;
-    owner.target_port = 15001;
-    owner.src_prefix = 32;
-    owner.src_network = inet_addr("192.0.2.7");
-    plan.entries.push_back(owner);
+    owner.m_ifname = "sf0";
+    owner.m_wire_port = 443;
+    owner.m_src_prefix = 32;
+    owner.m_src_network = inet_addr("192.0.2.7");
+    plan.listener_for(0, 15001).m_entries.push_back(owner);
     EXPECT_FALSE(plan.allows_fallback("sf0", 443));
     EXPECT_TRUE(plan.allows_fallback("sf1", 443));
     EXPECT_TRUE(plan.allows_fallback("sf0", 80));
-    plan.entries[0].wire_port = 0;
+    plan.m_listeners[0].m_entries[0].m_wire_port = 0;
     EXPECT_FALSE(plan.allows_fallback("sf0", 80));
-    plan.entries[0].ifname = "*";
+    plan.m_listeners[0].m_entries[0].m_ifname = "*";
     EXPECT_FALSE(plan.allows_fallback("sf1", 80));
-    plan.entries.clear();
-    plan.status = transparent_bind_plan_status::denied;
+    plan.m_listeners.clear();
+    plan.m_status = transparent_bind_plan_status::denied;
     EXPECT_FALSE(plan.allows_fallback("sf0", 443));
-    plan.status = transparent_bind_plan_status::unsupported;
+    plan.m_status = transparent_bind_plan_status::unsupported;
     EXPECT_FALSE(plan.allows_fallback("sf0", 443));
 }
 } // namespace

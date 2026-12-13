@@ -121,7 +121,7 @@ void log_tcp_listener_steering(sockinfo_tcp &listener, int parent_fd, int worker
         vlog_printf(VLOG_DEBUG, "%s local=%s fd=%d parent_fd=%d worker=%d entries=%zu\n",
                     fd == parent_fd ? "capture-worker-listener" : "capture-worker-copy",
                     bound.to_str_ip_port(true).c_str(), fd, parent_fd, worker_id,
-                    plan->entries.size());
+                    plan->entry_count());
     }
 }
 
@@ -171,12 +171,12 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
             attached.reserve(attached.size() + 1);
             regs.reserve(before + entries.size() * ((partitions + workers - 1) / workers));
             for (const auto *entry : entries) {
-                ip_address network(entry->dst_network);
+                ip_address network(entry->m_dst_network);
                 sock_addr destination(AF_INET, &network, htons(port));
                 l4_rule_scope scope;
-                scope.source = entry->src_network;
-                scope.source_prefix = entry->src_prefix;
-                scope.destination_prefix = entry->dst_prefix;
+                scope.source = entry->m_src_network;
+                scope.source_prefix = entry->m_src_prefix;
+                scope.destination_prefix = entry->m_dst_prefix;
                 scope.worker_mask = (partitions - 1) * 2;
                 scope.priority = additional ? (port ? l4_shared_fixed_port : l4_shared_all_ports)
                                             : l4_shared_local;
@@ -246,8 +246,8 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
         for (const auto &iface : interfaces) {
             if (iface.bind_local) {
                 transparent_bind_plan_entry bind;
-                bind.dst_network = iface.local.get_in_addr();
-                bind.dst_prefix = 32;
+                bind.m_dst_network = iface.local.get_in_addr();
+                bind.m_dst_prefix = 32;
                 if (!install(iface, bound_port, false, {&bind})) {
                     local_ok = false;
                     return false;
@@ -263,12 +263,15 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
             if (plan && iface.bind_additional) {
                 transparent_bind_plan_entry fallback;
                 std::map<uint16_t, std::vector<const transparent_bind_plan_entry *>> groups;
-                for (const auto &entry : plan->entries) {
-                    uint16_t port;
-                    if ((entry.ifname == "*" || entry.ifname == iface.name) &&
-                        plan->match_wire_port(entry, bound.get_ip_addr().get_in_addr(), bound_port,
-                                              port)) {
-                        groups[port].push_back(&entry);
+                for (const auto &target_listener : plan->m_listeners) {
+                    for (const auto &entry : target_listener.m_entries) {
+                        uint16_t port;
+                        if ((entry.m_ifname == "*" || entry.m_ifname == iface.name) &&
+                            plan->match_wire_port(target_listener, entry,
+                                                  bound.get_ip_addr().get_in_addr(), bound_port,
+                                                  port)) {
+                            groups[port].push_back(&entry);
+                        }
                     }
                 }
                 // Device selection requests additional rules here only for a matching entry

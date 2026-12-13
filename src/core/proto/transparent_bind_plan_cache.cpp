@@ -111,29 +111,31 @@ void read_manual(transparent_bind_plan &plan, const char *path)
     for (size_t i = 0; i < json_object_array_length(listeners); ++i) {
         auto *listener = json_object_array_get_idx(listeners, i);
         object_size(listener, 3);
-        transparent_bind_plan_entry entry;
-        entry.target_ip = address(string_value(field(listener, "bind_address", json_type_string)));
-        entry.target_port = port_number(field(listener, "listen_port", json_type_int));
-        plan.declared_listeners.emplace_back(entry.target_ip, entry.target_port);
+        plan.m_listeners.emplace_back();
+        auto &target = plan.m_listeners.back();
+        target.m_target_ip =
+            address(string_value(field(listener, "bind_address", json_type_string)));
+        target.m_target_port = port_number(field(listener, "listen_port", json_type_int));
         auto *entries = field(listener, "entries", json_type_array);
         for (size_t j = 0; j < json_object_array_length(entries); ++j) {
+            transparent_bind_plan_entry entry;
             auto *item = json_object_array_get_idx(entries, j);
             object_size(item, 4);
-            entry.ifname = string_value(field(item, "interface", json_type_string));
+            entry.m_ifname = string_value(field(item, "interface", json_type_string));
             auto *wire_port = json_object_object_get(item, "wire_port");
             if (json_object_is_type(wire_port, json_type_string)) {
                 require(string_value(wire_port) == "any", "Invalid wildcard port");
-                entry.wire_port = 0;
+                entry.m_wire_port = 0;
             } else {
-                entry.wire_port = port_number(wire_port);
+                entry.m_wire_port = port_number(wire_port);
             }
-            prefix(string_value(field(item, "source", json_type_string)), entry.src_network,
-                   entry.src_prefix);
-            prefix(string_value(field(item, "destination", json_type_string)), entry.dst_network,
-                   entry.dst_prefix);
-            entry.origin =
+            prefix(string_value(field(item, "source", json_type_string)), entry.m_src_network,
+                   entry.m_src_prefix);
+            prefix(string_value(field(item, "destination", json_type_string)), entry.m_dst_network,
+                   entry.m_dst_prefix);
+            entry.m_origin =
                 "listeners[" + std::to_string(i) + "].entries[" + std::to_string(j) + "]";
-            plan.entries.push_back(entry);
+            target.m_entries.push_back(std::move(entry));
         }
     }
 }
@@ -155,9 +157,30 @@ std::string endpoint(in_addr_t ip, uint16_t port)
 
 } //namespace
 
+size_t transparent_bind_plan::entry_count() const
+{
+    size_t count = 0;
+    for (const auto &listener : m_listeners) {
+        count += listener.m_entries.size();
+    }
+    return count;
+}
+
+transparent_bind_plan_listener &transparent_bind_plan::listener_for(in_addr_t target_ip,
+                                                                    uint16_t target_port)
+{
+    for (auto &listener : m_listeners) {
+        if (listener.m_target_ip == target_ip && listener.m_target_port == target_port) {
+            return listener;
+        }
+    }
+    m_listeners.push_back({target_ip, target_port, {}});
+    return m_listeners.back();
+}
+
 void transparent_bind_plan::validate() const
 {
-    require(entries.size() <= 4096U, "Transparent bind plan exceeds 4096 entries");
+    require(entry_count() <= 4096U, "Transparent bind plan exceeds 4096 entries");
     // Compare one representative address per listen port. Two concrete addresses can share
     // a port. A wildcard address and a concrete address on that port are ambiguous.
     std::map<uint16_t, std::pair<in_addr_t, std::string>> listeners;
@@ -187,8 +210,9 @@ void transparent_bind_plan::validate() const
         }
     };
     std::map<std::pair<in_addr_t, uint16_t>, size_t> declarations;
-    for (size_t i = 0; i < declared_listeners.size(); ++i) {
-        const auto &key = declared_listeners[i];
+    for (size_t i = 0; i < m_listeners.size(); ++i) {
+        const auto &listener = m_listeners[i];
+        const auto key = std::make_pair(listener.m_target_ip, listener.m_target_port);
         const auto origin = "listeners[" + std::to_string(i) + "]";
         auto pos = declarations.emplace(key, i);
         if (!pos.second) {
@@ -196,7 +220,9 @@ void transparent_bind_plan::validate() const
                                         " at listeners[" + std::to_string(pos.first->second) +
                                         "] and " + origin);
         }
-        check_listener(key.first, key.second, origin);
+        if (m_manual) {
+            check_listener(key.first, key.second, origin);
+        }
     }
     auto valid_network = [](in_addr_t network, uint8_t prefix) {
         if (prefix > 32) {
@@ -205,39 +231,51 @@ void transparent_bind_plan::validate() const
         const uint32_t mask = prefix ? UINT32_MAX << (32 - prefix) : 0;
         return (ntohl(network) & ~mask) == 0;
     };
-    for (auto it = entries.begin(); it != entries.end(); ++it) {
-        const auto &entry = *it;
-        if (!valid_interface(entry.ifname)) {
-            throw std::invalid_argument(entry.origin + ": invalid interface '" + entry.ifname +
-                                        "'");
-        }
-        if (!valid_network(entry.src_network, entry.src_prefix) ||
-            !valid_network(entry.dst_network, entry.dst_prefix)) {
-            throw std::invalid_argument(entry.origin + ": invalid IPv4 subnet or prefix length");
-        }
-        const uint16_t port = entry.target_port ? entry.target_port : entry.wire_port;
-        if (declared_listeners.empty()) {
-            check_listener(entry.target_ip, port, entry.origin);
-        }
-        for (auto prior = entries.begin(); prior != it; ++prior) {
-            const bool preserve_all = !entry.wire_port && !entry.target_port;
-            const bool prior_preserves_all = !prior->wire_port && !prior->target_port;
-            if (entry.wire_port != prior->wire_port && !preserve_all && !prior_preserves_all) {
-                continue;
+    for (auto current = m_listeners.begin(); current != m_listeners.end(); ++current) {
+        const auto &listener = *current;
+        for (const auto &entry : listener.m_entries) {
+            if (!valid_interface(entry.m_ifname)) {
+                throw std::invalid_argument(entry.m_origin + ": invalid interface '" +
+                                            entry.m_ifname + "'");
             }
-            // A port-preserving catch-all produces a fixed rule for each listener's bound
-            // port. Compare the two listener endpoints at the wire port they have in common.
-            const uint16_t wire = entry.wire_port ? entry.wire_port : prior->wire_port;
-            const uint16_t target = entry.target_port ? entry.target_port : wire;
-            const uint16_t prior_target = prior->target_port ? prior->target_port : wire;
-            if ((entry.ifname == prior->ifname || entry.ifname == "*" || prior->ifname == "*") &&
-                (entry.target_ip != prior->target_ip || target != prior_target)) {
-                throw std::invalid_argument(
-                    "Conflicting wire port " + (wire ? std::to_string(wire) : "any") + ": " +
-                    prior->origin + " interface=" + prior->ifname +
-                    " listener=" + endpoint(prior->target_ip, prior_target) + " and " +
-                    entry.origin + " interface=" + entry.ifname +
-                    " listener=" + endpoint(entry.target_ip, target));
+            if (!valid_network(entry.m_src_network, entry.m_src_prefix) ||
+                !valid_network(entry.m_dst_network, entry.m_dst_prefix)) {
+                throw std::invalid_argument(entry.m_origin +
+                                            ": invalid IPv4 subnet or prefix length");
+            }
+            const uint16_t port =
+                listener.m_target_port ? listener.m_target_port : entry.m_wire_port;
+            if (!m_manual) {
+                check_listener(listener.m_target_ip, port, entry.m_origin);
+            }
+            // Entries in this record all select the same endpoint. Compare each entry
+            // with the entries of earlier listeners to detect conflicting owners.
+            for (auto previous = m_listeners.begin(); previous != current; ++previous) {
+                for (const auto &prior : previous->m_entries) {
+                    const bool preserve_all = !entry.m_wire_port && !listener.m_target_port;
+                    const bool prior_preserves_all = !prior.m_wire_port && !previous->m_target_port;
+                    if (entry.m_wire_port != prior.m_wire_port && !preserve_all &&
+                        !prior_preserves_all) {
+                        continue;
+                    }
+                    // A port-preserving catch-all produces a fixed rule for each listener's bound
+                    // port. Compare the two listener endpoints at the wire port they have in
+                    // common.
+                    const uint16_t wire = entry.m_wire_port ? entry.m_wire_port : prior.m_wire_port;
+                    const uint16_t target = listener.m_target_port ? listener.m_target_port : wire;
+                    const uint16_t prior_target =
+                        previous->m_target_port ? previous->m_target_port : wire;
+                    if ((entry.m_ifname == prior.m_ifname || entry.m_ifname == "*" ||
+                         prior.m_ifname == "*") &&
+                        (listener.m_target_ip != previous->m_target_ip || target != prior_target)) {
+                        throw std::invalid_argument(
+                            "Conflicting wire port " + (wire ? std::to_string(wire) : "any") +
+                            ": " + prior.m_origin + " interface=" + prior.m_ifname +
+                            " listener=" + endpoint(previous->m_target_ip, prior_target) + " and " +
+                            entry.m_origin + " interface=" + entry.m_ifname +
+                            " listener=" + endpoint(listener.m_target_ip, target));
+                    }
+                }
             }
         }
     }
@@ -266,16 +304,15 @@ transparent_bind_plan_cache::transparent_bind_plan_cache(bool enabled, const cha
         return;
     }
     m_source = transparent_bind_plan_source::manual;
-    m_plan.manual = true;
+    m_plan.m_manual = true;
     try {
         read_manual(m_plan, manual_file);
         m_plan.validate();
     } catch (const std::ios_base::failure &err) {
         m_source = transparent_bind_plan_source::unreadable_file;
-        m_plan.diagnostic = err.what();
-        m_plan.entries.clear();
-        m_plan.declared_listeners.clear();
-        m_plan.status = transparent_bind_plan_status::failed;
+        m_plan.m_diagnostic = err.what();
+        m_plan.m_listeners.clear();
+        m_plan.m_status = transparent_bind_plan_status::failed;
     }
     m_published.store(&m_plan, std::memory_order_release);
 }
@@ -290,14 +327,13 @@ const transparent_bind_plan *transparent_bind_plan_cache::get_plan(
                 m_plan = scan();
                 m_plan.validate();
             } catch (const std::exception &err) {
-                m_plan.entries.clear();
-                m_plan.declared_listeners.clear();
-                m_plan.drops.clear();
-                m_plan.status = transparent_bind_plan_status::failed;
-                if (!m_plan.diagnostic.empty()) {
-                    m_plan.diagnostic += "\n";
+                m_plan.m_listeners.clear();
+                m_plan.m_drops.clear();
+                m_plan.m_status = transparent_bind_plan_status::failed;
+                if (!m_plan.m_diagnostic.empty()) {
+                    m_plan.m_diagnostic += "\n";
                 }
-                m_plan.diagnostic += err.what();
+                m_plan.m_diagnostic += err.what();
             }
             if (report) {
                 report(m_plan);
@@ -313,36 +349,39 @@ bool transparent_bind_plan::allows_fallback(const std::string &ifname, uint16_t 
     if (!has_auto_fallback()) {
         return false;
     }
-    for (const auto &entry : entries) {
-        if ((entry.ifname == "*" || entry.ifname == ifname) &&
-            (!entry.wire_port || entry.wire_port == port)) {
-            return false;
+    for (const auto &listener : m_listeners) {
+        for (const auto &entry : listener.m_entries) {
+            if ((entry.m_ifname == "*" || entry.m_ifname == ifname) &&
+                (!entry.m_wire_port || entry.m_wire_port == port)) {
+                return false;
+            }
         }
     }
-    for (const auto &drop : drops) {
-        if (drop.first_port <= port && port <= drop.last_port &&
-            (drop.ifname == "*" || drop.ifname == ifname) &&
-            std::find(drop.excluded_interfaces.begin(), drop.excluded_interfaces.end(), ifname) ==
-                drop.excluded_interfaces.end()) {
+    for (const auto &drop : m_drops) {
+        if (drop.m_first_port <= port && port <= drop.m_last_port &&
+            (drop.m_ifname == "*" || drop.m_ifname == ifname) &&
+            std::find(drop.m_excluded_interfaces.begin(), drop.m_excluded_interfaces.end(),
+                      ifname) == drop.m_excluded_interfaces.end()) {
             return false;
         }
     }
     return true;
 }
 
-bool transparent_bind_plan::match_wire_port(const transparent_bind_plan_entry &entry,
+bool transparent_bind_plan::match_wire_port(const transparent_bind_plan_listener &listener,
+                                            const transparent_bind_plan_entry &entry,
                                             in_addr_t bound_ip, uint16_t bound_port,
                                             uint16_t &wire_port) const
 {
     // An omitted TPROXY target IP selects only the wildcard listener. A concrete target
     // can reach a wildcard socket unless the manual file requires an exact bind key.
-    if (entry.target_ip != bound_ip && (manual || bound_ip != INADDR_ANY)) {
+    if (listener.m_target_ip != bound_ip && (m_manual || bound_ip != INADDR_ANY)) {
         return false;
     }
-    if (entry.target_port) {
-        wire_port = entry.wire_port;
-        return entry.target_port == bound_port;
+    if (listener.m_target_port) {
+        wire_port = entry.m_wire_port;
+        return listener.m_target_port == bound_port;
     }
     wire_port = bound_port;
-    return !entry.wire_port || entry.wire_port == bound_port;
+    return !entry.m_wire_port || entry.m_wire_port == bound_port;
 }

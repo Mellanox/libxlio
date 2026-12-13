@@ -304,26 +304,29 @@ static void write_transparent_bind_plan(FILE *f)
     fprintf(f,
             "\ntransparent_bind_plan_source: %s\ntransparent_bind_plan_status: "
             "%s\ntransparent_bind_plan_entries: %zu\n",
-            plan->manual ? "manual" : "kernel", transparent_bind_plan_status_name(plan->status),
-            plan->entries.size());
-    if (!plan->diagnostic.empty()) {
-        fprintf(f, "transparent_bind_plan_diagnostic: %s\n", plan->diagnostic.c_str());
+            plan->m_manual ? "manual" : "kernel", transparent_bind_plan_status_name(plan->m_status),
+            plan->entry_count());
+    if (!plan->m_diagnostic.empty()) {
+        fprintf(f, "transparent_bind_plan_diagnostic: %s\n", plan->m_diagnostic.c_str());
     }
-    for (const auto &entry : plan->entries) {
-        char target[INET_ADDRSTRLEN], src[INET_ADDRSTRLEN], dst[INET_ADDRSTRLEN];
-        fprintf(f,
+    for (const auto &target_listener : plan->m_listeners) {
+        for (const auto &entry : target_listener.m_entries) {
+            char target[INET_ADDRSTRLEN], src[INET_ADDRSTRLEN], dst[INET_ADDRSTRLEN];
+            fprintf(
+                f,
                 "transparent_bind_plan_entry: target=%s:%u interface=%s wire_port=%u source=%s/%u "
                 "destination=%s/%u origin=%s\n",
-                inet_ntop(AF_INET, &entry.target_ip, target, sizeof(target)), entry.target_port,
-                entry.ifname.c_str(), entry.wire_port,
-                inet_ntop(AF_INET, &entry.src_network, src, sizeof(src)), entry.src_prefix,
-                inet_ntop(AF_INET, &entry.dst_network, dst, sizeof(dst)), entry.dst_prefix,
-                entry.origin.c_str());
+                inet_ntop(AF_INET, &target_listener.m_target_ip, target, sizeof(target)),
+                target_listener.m_target_port, entry.m_ifname.c_str(), entry.m_wire_port,
+                inet_ntop(AF_INET, &entry.m_src_network, src, sizeof(src)), entry.m_src_prefix,
+                inet_ntop(AF_INET, &entry.m_dst_network, dst, sizeof(dst)), entry.m_dst_prefix,
+                entry.m_origin.c_str());
+        }
     }
-    for (const auto &drop : plan->drops) {
+    for (const auto &drop : plan->m_drops) {
         fprintf(f, "transparent_bind_plan_fallback_exclusion: interface=%s ports=%u-%u",
-                drop.ifname.c_str(), drop.first_port, drop.last_port);
-        for (const auto &name : drop.excluded_interfaces) {
+                drop.m_ifname.c_str(), drop.m_first_port, drop.m_last_port);
+        for (const auto &name : drop.m_excluded_interfaces) {
             fprintf(f, " except=%s", name.c_str());
         }
         fputc('\n', f);

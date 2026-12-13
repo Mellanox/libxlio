@@ -13,7 +13,7 @@
 namespace transparent_bind_plan_discovery {
 read_error::read_error(const std::string &where, int ec)
     : std::runtime_error(where + ": " + strerror(ec))
-    , code(ec)
+    , m_code(ec)
 {
 }
 void require(bool value, const char *reason)
@@ -27,16 +27,16 @@ bool absent(int ec)
     return ec == ENOENT || ec == ENOPROTOOPT || ec == EPROTONOSUPPORT || ec == EAFNOSUPPORT;
 }
 table_socket::table_socket(kernel_table_api &io, int domain, int type, int protocol)
-    : api(io)
-    , fd(io.socket(domain, type | SOCK_CLOEXEC, protocol))
+    : m_api(io)
+    , m_fd(io.socket(domain, type | SOCK_CLOEXEC, protocol))
 {
-    if (fd < 0) {
+    if (m_fd < 0) {
         throw read_error("opening firewall socket", errno);
     }
 }
 table_socket::~table_socket()
 {
-    api.close(fd);
+    m_api.close(m_fd);
 }
 
 // Direct system calls bypass XLIO socket interposition during listen().
@@ -81,10 +81,10 @@ static bool read_inventory(kernel_table_api &api, const std::string &path, std::
     }
     struct close_file {
         // Close the inventory descriptor through the same interface that opened it.
-        kernel_table_api &api;
+        kernel_table_api &m_api;
         // Descriptor owned by this guard until the read completes or raises an error.
-        int fd;
-        ~close_file() { api.close(fd); }
+        int m_fd;
+        ~close_file() { m_api.close(m_fd); }
     } file {api, fd};
     char buf[4096];
     for (;;) {
@@ -151,7 +151,7 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
 {
     using namespace transparent_bind_plan_discovery;
     transparent_bind_plan result;
-    result.status = transparent_bind_plan_status::complete;
+    result.m_status = transparent_bind_plan_status::complete;
     try {
         for (unsigned attempt = 0; attempt < 3; ++attempt) {
             chains rules;
@@ -161,13 +161,13 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
                 try {
                     operation();
                 } catch (const transparent_bind_plan_discovery::read_error &e) {
-                    if (e.code == EACCES || e.code == EPERM) {
-                        result.diagnostic += std::string(backend) + ": ";
+                    if (e.m_code == EACCES || e.m_code == EPERM) {
+                        result.m_diagnostic += std::string(backend) + ": ";
                         throw;
                     }
-                    retry |= e.code == EAGAIN;
-                    result.status = transparent_bind_plan_status::failed;
-                    result.diagnostic += std::string(backend) + ": " + e.what() + "\n";
+                    retry |= e.m_code == EAGAIN;
+                    result.m_status = transparent_bind_plan_status::failed;
+                    result.m_diagnostic += std::string(backend) + ": " + e.what() + "\n";
                 }
             };
             int64_t before = -1;
@@ -185,7 +185,7 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
             });
             // Sample nftables again even if it was absent at the first observation. A
             // backend that appeared during the legacy read requires a fresh combined snapshot.
-            if (result.status == transparent_bind_plan_status::complete) {
+            if (result.m_status == transparent_bind_plan_status::complete) {
                 read("nftables generation", [&] {
                     const auto after = nft_available(api) ? read_nft(api, nullptr) : -1;
                     if (after != before) {
@@ -196,21 +196,21 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
             if (retry) {
                 continue;
             }
-            if (result.status == transparent_bind_plan_status::complete) {
+            if (result.m_status == transparent_bind_plan_status::complete) {
                 return compile(rules);
             }
             return result;
         }
         throw read_error("firewall changed during discovery", EAGAIN);
     } catch (const read_error &e) {
-        result.status = (e.code == EPERM || e.code == EACCES)
+        result.m_status = (e.m_code == EPERM || e.m_code == EACCES)
             ? transparent_bind_plan_status::denied
             : transparent_bind_plan_status::failed;
-        result.diagnostic += e.what();
+        result.m_diagnostic += e.what();
     } catch (const std::exception &e) {
-        result.status = transparent_bind_plan_status::failed;
-        result.entries.clear();
-        result.diagnostic = e.what();
+        result.m_status = transparent_bind_plan_status::failed;
+        result.m_listeners.clear();
+        result.m_diagnostic = e.what();
     }
     return result;
 }

@@ -35,7 +35,7 @@ void init_transparent_bind_plan()
             if (cache->source() == transparent_bind_plan_source::unreadable_file) {
                 vlog_printf(VLOG_WARNING, "Transparent bind plan %s: %s\n",
                             config.transparent_bind_plan_file,
-                            cache->snapshot()->diagnostic.c_str());
+                            cache->snapshot()->m_diagnostic.c_str());
             }
         } catch (const std::invalid_argument &err) {
             vlog_printf(VLOG_ERROR, "Invalid transparent bind plan %s: %s\n",
@@ -52,17 +52,17 @@ const transparent_bind_plan *get_transparent_bind_plan()
     return cache->get_plan(
         [] { return discover_transparent_bind_plan(); },
         [](const transparent_bind_plan &plan) {
-            const bool denied = plan.status == transparent_bind_plan_status::denied;
-            const auto level = denied                                   ? VLOG_ERROR
-                : plan.status == transparent_bind_plan_status::complete ? VLOG_DEBUG
-                                                                        : VLOG_WARNING;
+            const bool denied = plan.m_status == transparent_bind_plan_status::denied;
+            const auto level = denied                                     ? VLOG_ERROR
+                : plan.m_status == transparent_bind_plan_status::complete ? VLOG_DEBUG
+                                                                          : VLOG_WARNING;
             vlog_printf(level, "Transparent bind plan discovery: entries=%zu status=%s\n",
-                        plan.entries.size(), transparent_bind_plan_status_name(plan.status));
+                        plan.entry_count(), transparent_bind_plan_status_name(plan.m_status));
             // The logger has a fixed-size buffer. Leave room for its timestamp and
             // process fields. Long table names or several conflicts must not hide the
             // second rule in a warning.
             constexpr size_t chunk_size = VLOGGER_STR_SIZE / 2;
-            const auto &detail = plan.diagnostic;
+            const auto &detail = plan.m_diagnostic;
             for (size_t pos = 0; pos < detail.size();) {
                 const size_t end = std::min(detail.find('\n', pos), detail.size());
                 const size_t length = std::min(chunk_size, end - pos);

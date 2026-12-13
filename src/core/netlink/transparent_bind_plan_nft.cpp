@@ -21,54 +21,54 @@ namespace {
 struct bytes {
     // First byte of an attribute or other value in the reply buffer. Readers borrow this
     // memory only while they decode the current netlink message.
-    const uint8_t *p = nullptr;
+    const uint8_t *m_p = nullptr;
     // Number of bytes available from p. Decoders check this length before they read a number,
     // a name, or nested attributes.
-    size_t n = 0;
+    size_t m_n = 0;
     uint32_t integer() const
     {
-        require(n == 4, "invalid nftables integer size");
+        require(m_n == 4, "invalid nftables integer size");
         uint32_t v;
-        memcpy(&v, p, 4);
+        memcpy(&v, m_p, 4);
         return ntohl(v);
     }
     std::string str() const
     {
-        require(n && p[n - 1] == 0 && !memchr(p, 0, n - 1), "invalid nftables name");
-        return std::string(reinterpret_cast<const char *>(p), n - 1);
+        require(m_n && m_p[m_n - 1] == 0 && !memchr(m_p, 0, m_n - 1), "invalid nftables name");
+        return std::string(reinterpret_cast<const char *>(m_p), m_n - 1);
     }
 };
 
 template <typename F> void attributes(bytes data, const F &fn)
 {
-    while (data.n) {
-        require(data.n >= sizeof(nlattr), "short nftables attribute");
+    while (data.m_n) {
+        require(data.m_n >= sizeof(nlattr), "short nftables attribute");
         nlattr a;
-        memcpy(&a, data.p, sizeof(a));
+        memcpy(&a, data.m_p, sizeof(a));
         const size_t padded = NLA_ALIGN(a.nla_len);
-        require(a.nla_len >= sizeof(a) && padded <= data.n, "invalid nftables attribute length");
-        fn(a.nla_type & NLA_TYPE_MASK, bytes {data.p + sizeof(a), a.nla_len - sizeof(a)});
-        data.p += padded;
-        data.n -= padded;
+        require(a.nla_len >= sizeof(a) && padded <= data.m_n, "invalid nftables attribute length");
+        fn(a.nla_type & NLA_TYPE_MASK, bytes {data.m_p + sizeof(a), a.nla_len - sizeof(a)});
+        data.m_p += padded;
+        data.m_n -= padded;
     }
 }
 class attrs {
     // Attribute payloads indexed by their netlink type. The decoder uses the index to find a
     // requested attribute and to reject duplicate types.
-    std::map<unsigned, bytes> values;
+    std::map<unsigned, bytes> m_values;
 
 public:
     explicit attrs(bytes data)
     {
         attributes(data, [&](unsigned id, bytes value) {
-            require(values.emplace(id, value).second, "duplicate nftables attribute");
+            require(m_values.emplace(id, value).second, "duplicate nftables attribute");
         });
     }
-    bool has(unsigned id) const { return values.count(id) != 0; }
+    bool has(unsigned id) const { return m_values.count(id) != 0; }
     bytes get(unsigned id) const
     {
-        auto it = values.find(id);
-        require(it != values.end(), "missing nftables attribute");
+        auto it = m_values.find(id);
+        require(it != m_values.end(), "missing nftables attribute");
         return it->second;
     }
     uint32_t num(unsigned id) const { return get(id).integer(); }
@@ -78,7 +78,7 @@ public:
 struct nft_socket : table_socket {
     // Sequence number for this socket. Each request increments it, and every message in the
     // reply must carry that number.
-    unsigned seq = 0;
+    unsigned m_seq = 0;
     nft_socket(kernel_table_api &io)
         : table_socket(io, AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER)
     {
@@ -90,27 +90,27 @@ struct nft_socket : table_socket {
         struct {
             // Netlink header sent with this request. It gives the kernel the command, request
             // flags, message length, and sequence number.
-            nlmsghdr hdr;
+            nlmsghdr m_hdr;
             // Netfilter header following the netlink header. The request sets its address
             // family to AF_UNSPEC so the kernel can return tables across families.
-            nfgenmsg gen;
+            nfgenmsg m_gen;
         } query {};
-        query.hdr.nlmsg_len = NLMSG_LENGTH(sizeof(query.gen));
-        query.hdr.nlmsg_seq = ++seq;
-        query.hdr.nlmsg_type = (NFNL_SUBSYS_NFTABLES << 8) | type;
-        query.hdr.nlmsg_flags = NLM_F_REQUEST | (multipart ? NLM_F_DUMP : 0);
-        query.gen.nfgen_family = AF_UNSPEC;
+        query.m_hdr.nlmsg_len = NLMSG_LENGTH(sizeof(query.m_gen));
+        query.m_hdr.nlmsg_seq = ++m_seq;
+        query.m_hdr.nlmsg_type = (NFNL_SUBSYS_NFTABLES << 8) | type;
+        query.m_hdr.nlmsg_flags = NLM_F_REQUEST | (multipart ? NLM_F_DUMP : 0);
+        query.m_gen.nfgen_family = AF_UNSPEC;
         sockaddr_nl kernel {};
         kernel.nl_family = AF_NETLINK;
         ssize_t sent;
         do {
-            sent = api.sendto(fd, &query, query.hdr.nlmsg_len, 0,
-                              reinterpret_cast<sockaddr *>(&kernel), sizeof(kernel));
+            sent = m_api.sendto(m_fd, &query, query.m_hdr.nlmsg_len, 0,
+                                reinterpret_cast<sockaddr *>(&kernel), sizeof(kernel));
         } while (sent < 0 && errno == EINTR);
         if (sent < 0) {
             throw read_error("netfilter sendto", errno);
         }
-        require(static_cast<size_t>(sent) == query.hdr.nlmsg_len, "short netfilter sendto");
+        require(static_cast<size_t>(sent) == query.m_hdr.nlmsg_len, "short netfilter sendto");
         std::vector<uint8_t> buffer(128U << 10);
         size_t total = 0;
         while (total < max_dump_bytes) {
@@ -123,7 +123,7 @@ struct nft_socket : table_socket {
             msg.msg_iovlen = 1;
             ssize_t received;
             do {
-                received = api.recvmsg(fd, &msg, 0);
+                received = m_api.recvmsg(m_fd, &msg, 0);
             } while (received < 0 && errno == EINTR);
             if (received < 0) {
                 throw read_error("netfilter recvmsg", errno);
@@ -140,7 +140,7 @@ struct nft_socket : table_socket {
                 require(remaining >= sizeof(nlmsghdr), "short netfilter header");
                 auto *hdr = reinterpret_cast<const nlmsghdr *>(buffer.data() + pos);
                 require(hdr->nlmsg_len >= NLMSG_HDRLEN && hdr->nlmsg_len <= remaining &&
-                            NLMSG_ALIGN(hdr->nlmsg_len) <= remaining && hdr->nlmsg_seq == seq,
+                            NLMSG_ALIGN(hdr->nlmsg_len) <= remaining && hdr->nlmsg_seq == m_seq,
                         "invalid netfilter message length or sequence");
                 if (hdr->nlmsg_flags & NLM_F_DUMP_INTR) {
                     throw read_error("netfilter dump interrupted", EAGAIN);
@@ -193,16 +193,16 @@ enum class kind { invalid, src, dst, port, l4, family, iface, literal };
 struct reg {
     // Source of the value held in this nftables register. The decoder uses it to recognize
     // packet fields and immediate constants.
-    kind from = kind::invalid;
+    kind m_from = kind::invalid;
     // Width of the register value in bytes. The decoder checks comparison widths and
     // invalidates values that overlap a new register write.
-    size_t len = 0;
+    size_t m_len = 0;
     // Accumulated address mask in host byte order. The decoder applies bitwise masks before it
     // converts an address comparison to a network prefix.
-    uint32_t mask = UINT32_MAX;
+    uint32_t m_mask = UINT32_MAX;
     // View of a constant loaded by an immediate expression. TPROXY reads this constant when
     // the rule supplies a target address or port.
-    bytes literal;
+    bytes m_literal;
 };
 // The 128-bit registers alias groups of four 32-bit register slots.
 unsigned slot(uint32_t id)
@@ -215,10 +215,10 @@ unsigned slot(uint32_t id)
 }
 uint32_t value(bytes data)
 {
-    require(data.n >= 1 && data.n <= 4, "invalid nftables comparison width");
+    require(data.m_n >= 1 && data.m_n <= 4, "invalid nftables comparison width");
     uint32_t v = 0;
-    for (size_t i = 0; i < data.n; ++i) {
-        v = (v << 8) | data.p[i];
+    for (size_t i = 0; i < data.m_n; ++i) {
+        v = (v << 8) | data.m_p[i];
     }
     return v;
 }
@@ -226,90 +226,92 @@ uint32_t value(bytes data)
 struct expressions {
     // Policy rule under construction for this sequence of nftables expressions. The decoder
     // appends conditions and records the action here.
-    rule &r;
+    rule &m_r;
     // Qualified table identifier for this rule. The decoder prefixes a jump destination with
     // it so equal chain names in different tables remain distinct.
-    const std::string &table;
+    const std::string &m_table;
     // Sixteen 32-bit register slots shared by the expressions in one rule. Register writes
     // record a value at its first slot and invalidate overlapping values.
-    std::array<reg, 16> regs {};
+    std::array<reg, 16> m_regs {};
     // True after the decoder sees a terminating verdict or xtables TPROXY target. A later
     // expression with behavior other than a counter makes this rule unsupported.
-    bool terminal = false;
+    bool m_terminal = false;
     void store(uint32_t id, reg v)
     {
         const auto idx = slot(id);
-        const auto width = (v.len + 3U) / 4U;
-        require(v.len && width <= 4 && idx + width <= regs.size(),
+        const auto width = (v.m_len + 3U) / 4U;
+        require(v.m_len && width <= 4 && idx + width <= m_regs.size(),
                 "invalid nftables register width");
         // A partial overwrite invalidates any overlapping value that began earlier.
         for (size_t i = idx > 3 ? idx - 3 : 0; i < idx + width; ++i) {
-            if (i >= idx || i + (regs[i].len + 3U) / 4U > idx) {
-                regs[i] = reg {};
+            if (i >= idx || i + (m_regs[i].m_len + 3U) / 4U > idx) {
+                m_regs[i] = reg {};
             }
         }
-        regs[idx] = v;
+        m_regs[idx] = v;
     }
     void cmp(const reg &reg, bytes lo, bytes hi, bool inverse)
     {
-        if (r.verdict == action::capture) {
-            r.unknown = true;
+        if (m_r.m_verdict == action::capture) {
+            m_r.m_unknown = true;
             return;
         }
-        if (reg.from == kind::iface) {
-            if (lo.n == 0 || lo.n > IFNAMSIZ || lo.n != hi.n || memcmp(lo.p, hi.p, lo.n)) {
-                r.unknown = true;
+        if (reg.m_from == kind::iface) {
+            if (lo.m_n == 0 || lo.m_n > IFNAMSIZ || lo.m_n != hi.m_n ||
+                memcmp(lo.m_p, hi.m_p, lo.m_n)) {
+                m_r.m_unknown = true;
                 return;
             }
-            const auto *nul = static_cast<const uint8_t *>(memchr(lo.p, 0, lo.n));
-            if (!nul || std::any_of(nul, lo.p + lo.n, [](uint8_t b) { return b != 0; })) {
-                r.unknown = true;
+            const auto *nul = static_cast<const uint8_t *>(memchr(lo.m_p, 0, lo.m_n));
+            if (!nul || std::any_of(nul, lo.m_p + lo.m_n, [](uint8_t b) { return b != 0; })) {
+                m_r.m_unknown = true;
                 return;
             }
-            r.matches.push_back({field::interface, 0, 0, inverse,
-                                 std::string(reinterpret_cast<const char *>(lo.p), nul - lo.p)});
+            m_r.m_matches.push_back(
+                {field::interface, 0, 0, inverse,
+                 std::string(reinterpret_cast<const char *>(lo.m_p), nul - lo.m_p)});
             return;
         }
-        if (reg.from == kind::invalid || reg.from == kind::literal || lo.n != reg.len ||
-            hi.n != reg.len) {
-            r.unknown = true;
+        if (reg.m_from == kind::invalid || reg.m_from == kind::literal || lo.m_n != reg.m_len ||
+            hi.m_n != reg.m_len) {
+            m_r.m_unknown = true;
             return;
         }
         const auto low = value(lo), high = value(hi);
         require(low <= high, "invalid nftables range bounds");
-        if (reg.from == kind::l4 || reg.from == kind::family) {
+        if (reg.m_from == kind::l4 || reg.m_from == kind::family) {
             const unsigned tcp =
-                reg.from == kind::l4 ? unsigned(IPPROTO_TCP) : unsigned(NFPROTO_IPV4);
+                reg.m_from == kind::l4 ? unsigned(IPPROTO_TCP) : unsigned(NFPROTO_IPV4);
             if (((tcp >= low && tcp <= high) == inverse)) {
-                r.skip = true;
+                m_r.m_skip = true;
             }
             return;
         }
-        const field key = reg.from == kind::src
+        const field key = reg.m_from == kind::src
             ? field::source
-            : (reg.from == kind::dst ? field::destination : field::port);
+            : (reg.m_from == kind::dst ? field::destination : field::port);
         // nft can compare only the leading address bytes of a CIDR. The remaining
         // bytes span their full range even when the comparison operand is a scalar.
-        const unsigned shift = key == field::port ? 0U : (4U - reg.len) * 8U;
+        const unsigned shift = key == field::port ? 0U : (4U - reg.m_len) * 8U;
         const uint32_t first = low << shift;
-        if (reg.mask != UINT32_MAX) {
-            if (reg.from == kind::port || low != high || (first & ~reg.mask)) {
-                r.unknown = true;
+        if (reg.m_mask != UINT32_MAX) {
+            if (reg.m_from == kind::port || low != high || (first & ~reg.m_mask)) {
+                m_r.m_unknown = true;
                 return;
             }
-            append_address(r, key, htonl(first), htonl(reg.mask), inverse);
+            append_address(m_r, key, htonl(first), htonl(reg.m_mask), inverse);
         } else {
-            r.matches.push_back(
+            m_r.m_matches.push_back(
                 {key, first, (high << shift) | ((UINT32_C(1) << shift) - 1U), inverse, {}});
         }
     }
     void decode(const std::string &name, const attrs &a)
     {
-        if (r.unknown || r.skip || name == "counter") {
+        if (m_r.m_unknown || m_r.m_skip || name == "counter") {
             return;
         }
-        if (terminal) {
-            r.unknown = true;
+        if (m_terminal) {
+            m_r.m_unknown = true;
             return;
         }
         if (name == "meta" && a.has(NFTA_META_DREG)) {
@@ -319,7 +321,7 @@ struct expressions {
                 : (k == NFT_META_NFPROTO ? kind::family
                                          : (k == NFT_META_IIFNAME ? kind::iface : kind::invalid));
             if (from == kind::invalid) {
-                r.unknown = true;
+                m_r.m_unknown = true;
                 return;
             }
             store(a.num(NFTA_META_DREG),
@@ -342,28 +344,28 @@ struct expressions {
                 from = kind::port;
             }
             if (from == kind::invalid) {
-                r.unknown = true;
+                m_r.m_unknown = true;
                 return;
             }
             store(a.num(NFTA_PAYLOAD_DREG), {from, len, UINT32_MAX, {}});
         } else if (name == "bitwise") {
-            reg v = regs[slot(a.num(NFTA_BITWISE_SREG))];
+            reg v = m_regs[slot(a.num(NFTA_BITWISE_SREG))];
             auto mask = a.data(NFTA_BITWISE_MASK), x = a.data(NFTA_BITWISE_XOR);
-            if ((v.from != kind::src && v.from != kind::dst) || x.n != v.len || mask.n != v.len ||
-                a.num(NFTA_BITWISE_LEN) != v.len || value(x)) {
-                r.unknown = true;
+            if ((v.m_from != kind::src && v.m_from != kind::dst) || x.m_n != v.m_len ||
+                mask.m_n != v.m_len || a.num(NFTA_BITWISE_LEN) != v.m_len || value(x)) {
+                m_r.m_unknown = true;
                 return;
             }
-            v.mask &= value(mask) << ((4U - v.len) * 8U);
+            v.m_mask &= value(mask) << ((4U - v.m_len) * 8U);
             store(a.num(NFTA_BITWISE_DREG), v);
         } else if (name == "cmp" || name == "range") {
             const bool ranged = name == "range";
             const auto op = a.num(ranged ? int(NFTA_RANGE_OP) : int(NFTA_CMP_OP));
             if (op > 1) {
-                r.unknown = true;
+                m_r.m_unknown = true;
                 return;
             }
-            const auto &v = regs[slot(a.num(ranged ? int(NFTA_RANGE_SREG) : int(NFTA_CMP_SREG)))];
+            const auto &v = m_regs[slot(a.num(ranged ? int(NFTA_RANGE_SREG) : int(NFTA_CMP_SREG)))];
             auto lo = a.data(ranged ? int(NFTA_RANGE_FROM_DATA) : int(NFTA_CMP_DATA));
             cmp(v, lo, ranged ? a.data(NFTA_RANGE_TO_DATA) : lo, op != 0);
         } else if (name == "immediate") {
@@ -371,28 +373,28 @@ struct expressions {
             const attrs data(a.get(NFTA_IMMEDIATE_DATA));
             if (dreg != NFT_REG_VERDICT) {
                 auto v = data.get(NFTA_DATA_VALUE);
-                store(dreg, {kind::literal, v.n, UINT32_MAX, v});
+                store(dreg, {kind::literal, v.m_n, UINT32_MAX, v});
                 return;
             }
             const attrs v(data.get(NFTA_DATA_VERDICT));
             int32_t code = static_cast<int32_t>(v.num(NFTA_VERDICT_CODE));
-            if (code == NF_ACCEPT && r.verdict == action::capture) {
-                r.continues = false;
-            } else if (r.verdict == action::capture) {
-                r.unknown = true;
+            if (code == NF_ACCEPT && m_r.m_verdict == action::capture) {
+                m_r.m_continues = false;
+            } else if (m_r.m_verdict == action::capture) {
+                m_r.m_unknown = true;
             } else if (code == NF_ACCEPT) {
-                r.verdict = action::accept;
+                m_r.m_verdict = action::accept;
             } else if (code == NF_DROP) {
-                r.verdict = action::drop;
+                m_r.m_verdict = action::drop;
             } else if (code == NFT_RETURN) {
-                r.verdict = action::ret;
+                m_r.m_verdict = action::ret;
             } else if (code == NFT_JUMP) {
-                r.verdict = action::jump;
-                r.jump = table + v.str(NFTA_VERDICT_CHAIN);
+                m_r.m_verdict = action::jump;
+                m_r.m_jump = m_table + v.str(NFTA_VERDICT_CHAIN);
             } else {
-                r.unknown = true;
+                m_r.m_unknown = true;
             }
-            terminal = true;
+            m_terminal = true;
         } else if (name == "meta" && a.has(NFTA_META_SREG) &&
                    a.num(NFTA_META_KEY) == NFT_META_MARK) {
             // Changes to the packet mark are routing metadata. A later mark-dependent
@@ -400,40 +402,40 @@ struct expressions {
         } else if (name == "tproxy") {
             auto family = a.num(NFTA_TPROXY_FAMILY);
             if (family != NFPROTO_IPV4 && family != NFPROTO_UNSPEC) {
-                r.skip = true;
+                m_r.m_skip = true;
                 return;
             }
-            if (r.verdict == action::capture) {
-                r.unknown = true;
+            if (m_r.m_verdict == action::capture) {
+                m_r.m_unknown = true;
                 return;
             }
             if (a.has(NFTA_TPROXY_REG_ADDR)) {
-                const auto &v = regs[slot(a.num(NFTA_TPROXY_REG_ADDR))];
-                if (v.from != kind::literal || v.len != 4) {
-                    r.unknown = true;
+                const auto &v = m_regs[slot(a.num(NFTA_TPROXY_REG_ADDR))];
+                if (v.m_from != kind::literal || v.m_len != 4) {
+                    m_r.m_unknown = true;
                     return;
                 }
-                r.target_ip = htonl(value(v.literal));
+                m_r.m_target_ip = htonl(value(v.m_literal));
             }
             if (a.has(NFTA_TPROXY_REG_PORT)) {
-                const auto &v = regs[slot(a.num(NFTA_TPROXY_REG_PORT))];
-                if (v.from != kind::literal || v.len != 2) {
-                    r.unknown = true;
+                const auto &v = m_regs[slot(a.num(NFTA_TPROXY_REG_PORT))];
+                if (v.m_from != kind::literal || v.m_len != 2) {
+                    m_r.m_unknown = true;
                     return;
                 }
-                r.target_port = value(v.literal);
+                m_r.m_target_port = value(v.m_literal);
             }
-            r.verdict = action::capture;
-            r.continues = true;
+            m_r.m_verdict = action::capture;
+            m_r.m_continues = true;
         } else if (name == "match") {
             auto b = a.get(NFTA_MATCH_INFO);
-            xt_match(r, a.str(NFTA_MATCH_NAME), a.num(NFTA_MATCH_REV), b.p, b.n);
+            xt_match(m_r, a.str(NFTA_MATCH_NAME), a.num(NFTA_MATCH_REV), b.m_p, b.m_n);
         } else if (name == "target" && a.str(NFTA_TARGET_NAME) == "TPROXY") {
             auto b = a.get(NFTA_TARGET_INFO);
-            xt_tproxy(r, a.num(NFTA_TARGET_REV), b.p, b.n);
-            terminal = true;
+            xt_tproxy(m_r, a.num(NFTA_TARGET_REV), b.m_p, b.m_n);
+            m_terminal = true;
         } else {
-            r.unknown = true;
+            m_r.m_unknown = true;
         }
     }
 };
@@ -478,11 +480,11 @@ void snapshot(nft_socket &sock, chains &out)
         if (hook.num(NFTA_HOOK_HOOKNUM) != NF_INET_PRE_ROUTING) {
             return;
         }
-        c.base = true;
-        c.priority = static_cast<int32_t>(hook.num(NFTA_HOOK_PRIORITY));
+        c.m_base = true;
+        c.m_priority = static_cast<int32_t>(hook.num(NFTA_HOOK_PRIORITY));
         const unsigned policy = a.num(NFTA_CHAIN_POLICY);
         require(policy == NF_ACCEPT || policy == NF_DROP, "invalid nftables base policy");
-        c.drop = policy == NF_DROP;
+        c.m_drop = policy == NF_DROP;
         if (hook.has(NFTA_HOOK_DEV)) {
             throw read_error("device-bound prerouting chain", EOPNOTSUPP);
         }
@@ -502,14 +504,14 @@ void snapshot(nft_socket &sock, chains &out)
         auto key = table + chain_name;
         require(out.count(key) && ++count <= max_rules, "invalid nftables rules list");
         rule r;
-        r.location = std::string("nft/") + (fam == NFPROTO_IPV4 ? "ip/" : "inet/") + table_name +
-            "/" + chain_name + " rule=" + std::to_string(out.at(key).rules.size() + 1);
+        r.m_location = std::string("nft/") + (fam == NFPROTO_IPV4 ? "ip/" : "inet/") + table_name +
+            "/" + chain_name + " rule=" + std::to_string(out.at(key).m_rules.size() + 1);
         if (a.has(NFTA_RULE_HANDLE)) {
             const auto handle = a.get(NFTA_RULE_HANDLE);
             uint64_t value;
-            require(handle.n == sizeof(value), "invalid nftables rule handle");
-            memcpy(&value, handle.p, sizeof(value));
-            r.location += " handle=" + std::to_string(be64toh(value));
+            require(handle.m_n == sizeof(value), "invalid nftables rule handle");
+            memcpy(&value, handle.m_p, sizeof(value));
+            r.m_location += " handle=" + std::to_string(be64toh(value));
         }
         expressions decoder {r, table};
         attributes(a.get(NFTA_RULE_EXPRESSIONS), [&](unsigned id, bytes b) {
@@ -520,7 +522,7 @@ void snapshot(nft_socket &sock, chains &out)
                 name,
                 attrs(expression.has(NFTA_EXPR_DATA) ? expression.get(NFTA_EXPR_DATA) : bytes {}));
         });
-        out.at(key).rules.push_back(std::move(r));
+        out.at(key).m_rules.push_back(std::move(r));
     });
 }
 } // namespace
@@ -536,7 +538,7 @@ int64_t read_nft(kernel_table_api &api, chains *tables)
         }
         return generation;
     } catch (const read_error &e) {
-        if (started || !absent(e.code)) {
+        if (started || !absent(e.m_code)) {
             throw;
         }
         return -1; // The nf_tables subsystem was absent at this observation.

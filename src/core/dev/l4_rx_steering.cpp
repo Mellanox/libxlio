@@ -17,13 +17,15 @@ void l4_rx_device_selection::select(const sock_addr &bound)
     }
     const auto ip = bound.get_ip_addr().get_in_addr();
     const auto port = ntohs(bound.get_in_port());
-    for (const auto &entry : plan->entries) {
-        uint16_t wire_port;
-        if (plan->match_wire_port(entry, ip, port, wire_port)) {
-            if (entry.ifname == "*") {
-                m_any_device = true;
-            } else {
-                m_required.insert(entry.ifname);
+    for (const auto &target_listener : plan->m_listeners) {
+        for (const auto &entry : target_listener.m_entries) {
+            uint16_t wire_port;
+            if (plan->match_wire_port(target_listener, entry, ip, port, wire_port)) {
+                if (entry.m_ifname == "*") {
+                    m_any_device = true;
+                } else {
+                    m_required.insert(entry.m_ifname);
+                }
             }
         }
     }

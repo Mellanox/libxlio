@@ -43,7 +43,7 @@ void in_device(rule &r, const char *name, const unsigned char *mask, bool invers
 {
     if (!has_interface_mask(mask)) {
         if (inverse) {
-            r.skip = true;
+            r.m_skip = true;
         }
         return;
     }
@@ -55,9 +55,9 @@ void in_device(rule &r, const char *name, const unsigned char *mask, bool invers
         }
     }
     if (!exact || iface.empty()) {
-        r.unknown = true;
+        r.m_unknown = true;
     } else {
-        r.matches.push_back({field::interface, 0, 0, inverse, iface});
+        r.m_matches.push_back({field::interface, 0, 0, inverse, iface});
     }
 }
 
@@ -65,13 +65,13 @@ void decode_entry(rule &r, const xlio_ipt_entry &e)
 {
     const auto &ip = e.ip;
     if (ip.proto && ((ip.proto != IPPROTO_TCP) != !!(ip.invflags & XLIO_IPT_INV_PROTO))) {
-        r.skip = true;
+        r.m_skip = true;
     }
     if (ip.flags ||
         (ip.invflags &
          ~(XLIO_IPT_INV_VIA_IN | XLIO_IPT_INV_SRCIP | XLIO_IPT_INV_DSTIP | XLIO_IPT_INV_PROTO)) ||
         has_interface_mask(ip.outiface_mask)) {
-        r.unknown = true;
+        r.m_unknown = true;
     }
     append_address(r, field::source, ip.src.s_addr, ip.smsk.s_addr,
                    ip.invflags & XLIO_IPT_INV_SRCIP);
@@ -100,19 +100,19 @@ void decode_entry(rule &r, const xlio_ipt_entry &e)
     } else if (name.empty() && t.u.user.revision == 0) {
         const int verdict = structure<xt_standard_target>(&t, len).verdict;
         if (verdict == XT_RETURN) {
-            r.verdict = action::ret;
+            r.m_verdict = action::ret;
         } else if (verdict == -NF_ACCEPT - 1) {
-            r.verdict = action::accept;
+            r.m_verdict = action::accept;
         } else if (verdict == -NF_DROP - 1) {
-            r.verdict = action::drop;
+            r.m_verdict = action::drop;
         } else if (verdict >= 0) {
-            r.verdict = action::jump;
-            r.jump = std::to_string(verdict);
+            r.m_verdict = action::jump;
+            r.m_jump = std::to_string(verdict);
         } else {
-            r.unknown = true;
+            r.m_unknown = true;
         }
     } else {
-        r.unknown = true;
+        r.m_unknown = true;
     }
 }
 
@@ -151,9 +151,9 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
             name = starts[pos];
             require(out.count(name) == 0, "duplicate xtables chain");
             auto &base = out[name];
-            base.base = pos == info.hook_entry[NF_INET_PRE_ROUTING] &&
+            base.m_base = pos == info.hook_entry[NF_INET_PRE_ROUTING] &&
                 (info.valid_hooks & (1U << NF_INET_PRE_ROUTING));
-            base.priority = NF_IP_PRI_MANGLE;
+            base.m_priority = NF_IP_PRI_MANGLE;
         }
         if (name_of(t.u.user.name, sizeof(t.u.user.name)) == XT_ERROR_TARGET) {
             const auto marker = structure<xt_error_target>(&t, len);
@@ -164,24 +164,25 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
         } else {
             require(!name.empty(), "xtables rule outside a chain");
             rule r;
-            r.location = name + " rule=" + std::to_string(out.at(name).rules.size() + 1) +
+            r.m_location = name + " rule=" + std::to_string(out.at(name).m_rules.size() + 1) +
                 " offset=" + std::to_string(pos);
             decode_entry(r, e);
             if (ends.count(pos)) {
                 require(name == starts.at(ends.at(pos)) &&
-                            (r.verdict == action::accept || r.verdict == action::drop) &&
-                            !r.unknown && !r.skip && !e.ip.proto && !e.ip.invflags &&
+                            (r.m_verdict == action::accept || r.m_verdict == action::drop) &&
+                            !r.m_unknown && !r.m_skip && !e.ip.proto && !e.ip.invflags &&
                             !has_interface_mask(e.ip.iniface_mask) && !e.ip.smsk.s_addr &&
                             !e.ip.dmsk.s_addr && e.target_offset == sizeof(e),
                         "invalid xtables base chain policy");
-                out.at(name).drop = r.verdict == action::drop;
+                out.at(name).m_drop = r.m_verdict == action::drop;
                 ends.erase(pos);
                 name.clear();
             } else {
-                if (r.verdict == action::jump && r.jump == std::to_string(pos + e.next_offset)) {
-                    r.verdict = action::next;
+                if (r.m_verdict == action::jump &&
+                    r.m_jump == std::to_string(pos + e.next_offset)) {
+                    r.m_verdict = action::next;
                 }
-                out.at(name).rules.push_back(std::move(r));
+                out.at(name).m_rules.push_back(std::move(r));
             }
         }
         pos += e.next_offset;
@@ -191,11 +192,11 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
         if (pair.first.compare(0, 7, "legacy/") != 0) {
             continue;
         }
-        for (auto &r : pair.second.rules) {
-            if (r.verdict == action::jump) {
-                auto it = labels.find(r.jump);
+        for (auto &r : pair.second.m_rules) {
+            if (r.m_verdict == action::jump) {
+                auto it = labels.find(r.m_jump);
                 require(it != labels.end(), "invalid xtables jump offset");
-                r.jump = it->second;
+                r.m_jump = it->second;
             }
         }
     }
@@ -210,50 +211,50 @@ void xt_match(rule &r, const std::string &name, unsigned rev, const void *data, 
         const auto m = structure<xt_tcp>(data, size);
         if (m.spts[0] || m.spts[1] != UINT16_MAX || m.option || m.flg_mask || m.flg_cmp ||
             (m.invflags & ~XT_TCP_INV_DSTPT)) {
-            r.unknown = true;
+            r.m_unknown = true;
         }
         require(m.dpts[0] <= m.dpts[1], "invalid xtables destination port range");
-        r.matches.push_back(
+        r.m_matches.push_back(
             {field::port, m.dpts[0], m.dpts[1], bool(m.invflags & XT_TCP_INV_DSTPT), {}});
     } else if (name == "iprange" && rev == 1) {
         const auto m = structure<xt_iprange_mtinfo>(data, size);
         if (m.flags & ~(IPRANGE_SRC | IPRANGE_DST | IPRANGE_SRC_INV | IPRANGE_DST_INV)) {
-            r.unknown = true;
+            r.m_unknown = true;
         }
         if (m.flags & IPRANGE_SRC) {
             require(ntohl(m.src_min.ip) <= ntohl(m.src_max.ip), "invalid xtables source range");
-            r.matches.push_back({field::source,
-                                 ntohl(m.src_min.ip),
-                                 ntohl(m.src_max.ip),
-                                 bool(m.flags & IPRANGE_SRC_INV),
-                                 {}});
+            r.m_matches.push_back({field::source,
+                                   ntohl(m.src_min.ip),
+                                   ntohl(m.src_max.ip),
+                                   bool(m.flags & IPRANGE_SRC_INV),
+                                   {}});
         }
         if (m.flags & IPRANGE_DST) {
             require(ntohl(m.dst_min.ip) <= ntohl(m.dst_max.ip),
                     "invalid xtables destination range");
-            r.matches.push_back({field::destination,
-                                 ntohl(m.dst_min.ip),
-                                 ntohl(m.dst_max.ip),
-                                 bool(m.flags & IPRANGE_DST_INV),
-                                 {}});
+            r.m_matches.push_back({field::destination,
+                                   ntohl(m.dst_min.ip),
+                                   ntohl(m.dst_max.ip),
+                                   bool(m.flags & IPRANGE_DST_INV),
+                                   {}});
         }
     } else {
-        r.unknown = true;
+        r.m_unknown = true;
     }
 }
 void xt_tproxy(rule &r, unsigned rev, const void *data, size_t size)
 {
-    r.verdict = action::capture;
+    r.m_verdict = action::capture;
     if (rev == 0) {
         const auto t = structure<xt_tproxy_target_info>(data, size);
-        r.target_ip = t.laddr;
-        r.target_port = ntohs(t.lport);
+        r.m_target_ip = t.laddr;
+        r.m_target_port = ntohs(t.lport);
     } else if (rev == 1) {
         const auto t = structure<xt_tproxy_target_info_v1>(data, size);
-        r.target_ip = t.laddr.ip;
-        r.target_port = ntohs(t.lport);
+        r.m_target_ip = t.laddr.ip;
+        r.m_target_port = ntohs(t.lport);
     } else {
-        r.unknown = true;
+        r.m_unknown = true;
     }
 }
 void read_legacy(kernel_table_api &api, chains &out)
@@ -263,7 +264,7 @@ void read_legacy(kernel_table_api &api, chains &out)
         xlio_ipt_getinfo info {};
         strcpy(info.name, "mangle");
         socklen_t len = sizeof(info);
-        if (api.getsockopt(sock.fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &info, &len) < 0) {
+        if (api.getsockopt(sock.m_fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &info, &len) < 0) {
             if (absent(errno)) {
                 return;
             }
@@ -276,7 +277,7 @@ void read_legacy(kernel_table_api &api, chains &out)
         strcpy(dump->name, "mangle");
         dump->size = info.size;
         len = blob.size();
-        if (api.getsockopt(sock.fd, IPPROTO_IP, XLIO_IPT_SO_GET_ENTRIES, dump, &len) < 0) {
+        if (api.getsockopt(sock.m_fd, IPPROTO_IP, XLIO_IPT_SO_GET_ENTRIES, dump, &len) < 0) {
             if (errno == EAGAIN) {
                 continue;
             }
@@ -286,7 +287,7 @@ void read_legacy(kernel_table_api &api, chains &out)
         xlio_ipt_getinfo after {};
         strcpy(after.name, "mangle");
         len = sizeof(after);
-        if (api.getsockopt(sock.fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &after, &len) < 0) {
+        if (api.getsockopt(sock.m_fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &after, &len) < 0) {
             throw read_error("rechecking xtables metadata", errno);
         }
         if (len != sizeof(after) || memcmp(&info, &after, sizeof(info))) {
