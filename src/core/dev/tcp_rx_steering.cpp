@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 #include "tcp_rx_steering.h"
-#include "rfs_tcp_connection.h"
+#include "rfs_tcp_connection_gro.h"
 #include "rfs_tcp_shared.h"
 #include "tcp_rx_log.h"
 #include "core/proto/transparent_bind_plan.h"
@@ -353,8 +353,12 @@ bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
         std::unique_ptr<rfs_rule_filter> filter(
             new rfs_rule_filter(inner, admission.destination, admitted));
         allocation_failure = "child-dispatch-allocation";
-        std::unique_ptr<rfs_tcp_connection> child_rfs(
-            new rfs_tcp_connection(flow, std::move(filter), admission, child));
+        std::unique_ptr<rfs_tcp_connection> child_rfs;
+        if (safe_mce_sys().gro_streams_max) {
+            child_rfs.reset(new rfs_tcp_connection_gro(flow, std::move(filter), admission, child));
+        } else {
+            child_rfs.reset(new rfs_tcp_connection(flow, std::move(filter), admission, child));
+        }
         ++physical.counter;
         vlog_printf(VLOG_DEBUG, "tcp-filter-acquire rule=%p priority=%u references=%d\n",
                     physical.rfs_rule_holder, admission.scope.priority, physical.counter);

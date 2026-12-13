@@ -7,11 +7,11 @@
 #ifndef XLIO_RFS_TCP_CONNECTION_H
 #define XLIO_RFS_TCP_CONNECTION_H
 
-#include "dev/rfs_uc_tcp_gro.h"
+#include "dev/rfs_uc.h"
 #include "dev/tcp_rx_steering.h"
 #include <memory>
 
-class rfs_tcp_connection : public rfs_uc_tcp_gro {
+class rfs_tcp_connection : public rfs_uc {
 public:
     rfs_tcp_connection(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
                        const tcp_syn_admission &admission, sockinfo_tcp *child);
@@ -24,6 +24,8 @@ public:
     sockinfo_tcp *owner;
 
 private:
+    virtual bool dispatch_established(mem_buf_desc_t *packet, void *ready);
+    virtual void release_gro() {}
     // Copy of the registration that admitted the SYN. Pending packets go to its listener.
     // The child uses its ring and rule keys to release the shared match on promotion or close.
     tcp_syn_admission m_admission;

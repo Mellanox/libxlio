@@ -12,18 +12,18 @@
 #define MAX_AGGR_BYTE_PER_STREAM 0xFFFF
 #define MAX_GRO_BUFS             32
 
-class rfs_uc_tcp_gro;
+class tcp_gro_stream;
 
 class gro_mgr {
 public:
     gro_mgr(uint32_t flow_max, uint32_t buf_max);
-    bool reserve_stream(rfs_uc_tcp_gro *rfs_uc_tcp_gro);
+    bool reserve_stream(tcp_gro_stream *stream);
     bool is_stream_max();
     inline bool has_active_streams() const { return m_n_flow_count > 0; }
     inline uint32_t get_buf_max() { return m_n_buf_max; }
     inline uint32_t get_byte_max() { return MAX_AGGR_BYTE_PER_STREAM; }
     void flush_all(void *pv_fd_ready_array);
-    void remove_stream(rfs_uc_tcp_gro *stream);
+    void remove_stream(tcp_gro_stream *stream);
     virtual ~gro_mgr();
 
 private:
@@ -37,7 +37,7 @@ private:
     // Receive streams to flush at the end of this batch. The manager clears an entry before
     // calling its stream. A callback can retire a child without leaving a pointer for a later
     // flush.
-    rfs_uc_tcp_gro **m_p_rfs_arr;
+    tcp_gro_stream **m_streams;
 };
 
 #endif /* GRO_MGR_H_ */

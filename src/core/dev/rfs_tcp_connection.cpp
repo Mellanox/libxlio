@@ -15,7 +15,7 @@ std::atomic<uint64_t> next_handshake {1};
 
 rfs_tcp_connection::rfs_tcp_connection(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
                                        const tcp_syn_admission &admission, sockinfo_tcp *child)
-    : rfs_uc_tcp_gro(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
+    : rfs_uc(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
     , owner(child)
     , m_admission(admission)
     , m_handshake(next_handshake++)
@@ -131,13 +131,19 @@ bool rfs_tcp_connection::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
     }
     ++m_dispatch_refs;
     bool keep;
-    if (m_established && safe_mce_sys().gro_streams_max) {
-        keep = rfs_uc_tcp_gro::rx_dispatch_packet(packet, ready);
+    if (m_established) {
+        keep = dispatch_established(packet, ready);
     } else {
         packet->reset_ref_count();
-        keep = (m_established ? owner : m_admission.listener)->rx_input_cb(packet, ready);
+        keep = m_admission.listener->rx_input_cb(packet, ready);
     }
     // A terminal handshake error can retire this RFS inside the callback.
     release_dispatch();
     return keep;
+}
+
+bool rfs_tcp_connection::dispatch_established(mem_buf_desc_t *packet, void *ready)
+{
+    packet->reset_ref_count();
+    return owner->rx_input_cb(packet, ready);
 }

@@ -9,6 +9,7 @@
 #include "ring_slave.h"
 #include "proto/ip_frag.h"
 #include "dev/rfs_mc.h"
+#include "dev/rfs_uc_tcp_gro.h"
 #include "dev/rfs_tcp_connection.h"
 #include "dev/rfs_tcp_shared.h"
 #include "sock/fd_collection.h"
