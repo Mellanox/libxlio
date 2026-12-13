@@ -3,7 +3,10 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "tcp_rx_rfs.h"
+#include "tcp_rx_steering.h"
+#include "rfs_tcp_connection.h"
+#include "rfs_tcp_shared.h"
+#include "tcp_rx_log.h"
 #include "core/proto/transparent_bind_plan.h"
 #include "core/sock/sockinfo_tcp.h"
 #include "core/sock/sock-app.h"
@@ -14,37 +17,7 @@
 
 namespace {
 std::atomic<uint64_t> next_registration {1};
-std::atomic<uint64_t> next_handshake {1};
-
-struct endpoint_text {
-    // Formatted IPv4 address and host-order TCP port. This object keeps the string valid
-    // for the debug call that prints the client or original service endpoint.
-    char text[INET_ADDRSTRLEN + 6];
-    endpoint_text(const ip_address &ip, in_port_t port)
-    {
-        char address[INET_ADDRSTRLEN];
-        const auto value = ip.get_in_addr();
-        inet_ntop(AF_INET, &value, address, sizeof(address));
-        snprintf(text, sizeof(text), "%s:%u", address, ntohs(port));
-    }
-    const char *c_str() const { return text; }
-};
-
-endpoint_text peer(const flow_tuple &flow)
-{
-    return {flow.get_src_ip(), flow.get_src_port()};
-}
-
-endpoint_text service(const flow_tuple &flow)
-{
-    return {flow.get_dst_ip(), flow.get_dst_port()};
-}
-
-bool matches_prefix(in_addr_t address, in_addr_t network, uint8_t length)
-{
-    return !length || ((ntohl(address ^ network) >> (32 - length)) == 0);
-}
-} //namespace
+} // namespace
 
 void tcp_syn_admission::log_pending_attach_failure(const flow_tuple &flow, int child_fd,
                                                    const char *reason,
@@ -54,161 +27,10 @@ void tcp_syn_admission::log_pending_attach_failure(const flow_tuple &flow, int c
                 "capture-pending-attach-failed reason=%s client=%s original=%s listener_fd=%d "
                 "child_fd=%d ifindex=%d worker=%d registration=%lu rule_port=%u priority=%u "
                 "rx_ring=%p other_rx_ring=%p\n",
-                reason, peer(flow).c_str(), service(flow).c_str(), listener->get_fd(), child_fd,
-                ring->get_if_index(), worker, registration, ntohs(destination.get_in_port()),
-                scope.priority, static_cast<void *>(ring), other_rx_ring);
-}
-
-const tcp_syn_admission *tcp_shared_rfs::select(const mem_buf_desc_t *packet) const
-{
-    for (const auto &r : registrations) {
-        const auto &src = packet->rx.src;
-        const auto &dst = packet->rx.dst;
-        if (r.listener->tcp_rules_ready() &&
-            (ntohs(src.get_in_port()) & r.scope.worker_mask) == r.scope.worker_value &&
-            matches_prefix(src.get_ip_addr().get_in_addr(), r.scope.source,
-                           r.scope.source_prefix) &&
-            matches_prefix(dst.get_ip_addr().get_in_addr(),
-                           r.destination.get_ip_addr().get_in_addr(), r.scope.destination_prefix) &&
-            (!r.additional ||
-             (packet->rx.tcp.p_tcp_h->syn && !packet->rx.tcp.p_tcp_h->ack &&
-              !packet->rx.tcp.p_tcp_h->rst))) {
-            return &r;
-        }
-    }
-    return nullptr;
-}
-
-tcp_shared_rfs::~tcp_shared_rfs()
-{
-    for (const auto &r : registrations) {
-        r.ring->release_listener_match(r.scope, r.destination, true);
-    }
-}
-
-tcp_connection_rfs::tcp_connection_rfs(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
-                                       const tcp_syn_admission &admission, sockinfo_tcp *child)
-    : rfs_uc_tcp_gro(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
-    , owner(child)
-    , m_admission(admission)
-    , m_handshake(next_handshake++)
-{
-    if (admission.additional) {
-        vlog_printf(VLOG_DEBUG,
-                    "capture-syn client=%s original=%s registration=%lu handshake=%lu ifindex=%d "
-                    "worker=%d rx_queue=%p\n",
-                    peer(flow).c_str(), service(flow).c_str(), admission.registration, m_handshake,
-                    admission.ring->get_if_index(), admission.worker,
-                    static_cast<ring_simple *>(admission.ring)->get_hw_rx_queue());
-    }
-    // Transfer ownership after the potentially throwing constructor work. The base
-    // constructor has already prepared the child's exact tuple for eventual 5T use.
-    m_p_rule_filter = filter.release();
-}
-
-void tcp_connection_rfs::log_exact(const char *action) const
-{
-    if (m_admission.additional) {
-        vlog_printf(VLOG_DEBUG,
-                    "capture-exact action=%s client=%s original=%s rule=%p rx_queue=%p priority=%u "
-                    "src_mask=%#x dst_mask=%#x src_port_mask=%u dst_port_mask=%u\n",
-                    action, peer(m_flow_tuple).c_str(), service(m_flow_tuple).c_str(), m_rfs_flow,
-                    static_cast<ring_simple *>(m_admission.ring)->get_hw_rx_queue(), m_priority,
-                    m_match_mask.src.ipv4, m_match_mask.dst.ipv4, m_match_mask.src_port,
-                    m_match_mask.dst_port);
-    }
-}
-
-void tcp_connection_rfs::retire()
-{
-    if (owner->get_rfs_ptr() == this) {
-        owner->set_rfs_ptr(nullptr);
-    }
-    release_gro();
-    release_dispatch();
-}
-
-void tcp_connection_rfs::release_dispatch()
-{
-    if (!--m_dispatch_refs) {
-        delete this;
-    }
-}
-
-tcp_connection_rfs::~tcp_connection_rfs()
-{
-    if (m_rfs_flow) {
-        log_exact("release");
-    }
-    if (m_p_rule_filter) {
-        m_admission.ring->release_listener_match(m_admission.scope, m_p_rule_filter->m_key);
-    }
-}
-
-bool tcp_connection_rfs::promote()
-{
-    if (m_established) {
-        return true;
-    }
-    if (!add_sink(owner)) {
-        return false;
-    }
-    if (!safe_mce_sys().tcp_3t_rules) {
-        bool created;
-        try {
-            created = create_flow();
-        } catch (const std::bad_alloc &) {
-            // If debug formatting failed after create_flow published the rule, keep it.
-            created = m_rfs_flow != nullptr;
-        }
-        if (!created) {
-            del_sink(owner);
-            return false;
-        }
-        m_admission.ring->release_listener_match(m_admission.scope, m_p_rule_filter->m_key);
-        log_exact("install");
-        delete m_p_rule_filter;
-        m_p_rule_filter = nullptr;
-    }
-    m_admission.listener = nullptr;
-    m_established = true;
-    owner->set_rfs_ptr(this);
-    if (m_admission.additional) {
-        vlog_printf(VLOG_DEBUG,
-                    "capture-promote client=%s original=%s registration=%lu handshake=%lu fd=%d "
-                    "worker=%d rx_queue=%p steering=%s\n",
-                    peer(m_flow_tuple).c_str(), service(m_flow_tuple).c_str(),
-                    m_admission.registration, m_handshake, owner->get_fd(), m_admission.worker,
-                    static_cast<ring_simple *>(m_admission.ring)->get_hw_rx_queue(),
-                    m_p_rule_filter ? "3t" : "5t");
-    }
-    return true;
-}
-
-bool tcp_connection_rfs::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
-{
-    // TIME_WAIT reuse passes the original listener to lwIP. A withdrawn registration
-    // no longer holds that listener on this ring.
-    if (unlikely(packet->rx.tcp.p_tcp_h->syn) && m_established &&
-        !m_admission.ring->has_tcp_registration(m_admission)) {
-        return false;
-    }
-    if (m_established && m_admission.additional && packet->rx.sz_payload) {
-        vlog_printf(VLOG_DEBUG, "capture-rx client=%s original=%s fd=%d bytes=%zu\n",
-                    peer(m_flow_tuple).c_str(), service(m_flow_tuple).c_str(), owner->get_fd(),
-                    static_cast<size_t>(packet->rx.sz_payload));
-    }
-    ++m_dispatch_refs;
-    bool keep;
-    if (m_established && safe_mce_sys().gro_streams_max) {
-        keep = rfs_uc_tcp_gro::rx_dispatch_packet(packet, ready);
-    } else {
-        packet->reset_ref_count();
-        keep = (m_established ? owner : m_admission.listener)->rx_input_cb(packet, ready);
-    }
-    // A terminal handshake error can retire this RFS inside the callback.
-    release_dispatch();
-    return keep;
+                reason, tcp_rx_log::peer(flow).c_str(), tcp_rx_log::service(flow).c_str(),
+                listener->get_fd(), child_fd, ring->get_if_index(), worker, registration,
+                ntohs(destination.get_in_port()), scope.priority, static_cast<void *>(ring),
+                other_rx_ring);
 }
 
 void ring_slave::destroy_listener_rule(rfs_rule *rule)
@@ -321,12 +143,12 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
         flow_spec_4t_key_ipv4 key(address, ip_address::any_addr(), htons(port), 0);
         auto pos = dispatch.find(key);
         if (pos == dispatch.end()) {
-            std::unique_ptr<tcp_shared_rfs> pending(
-                new tcp_shared_rfs(&logical, this, nullptr, FLOW_TAG_MASK));
+            std::unique_ptr<rfs_tcp_shared> pending(
+                new rfs_tcp_shared(&logical, this, nullptr, FLOW_TAG_MASK));
             pos = dispatch.emplace(key, nullptr).first;
             pos->second = pending.release();
         }
-        auto *listener = dynamic_cast<tcp_shared_rfs *>(pos->second);
+        auto *listener = dynamic_cast<rfs_tcp_shared *>(pos->second);
         if (!listener) {
             return false;
         }
@@ -469,7 +291,7 @@ bool ring_slave::dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready)
         if (it == map.end()) {
             continue;
         }
-        auto *listener = dynamic_cast<tcp_shared_rfs *>(it->second);
+        auto *listener = dynamic_cast<rfs_tcp_shared *>(it->second);
         if (!listener) {
             return it->second->rx_dispatch_packet(packet, ready);
         }
@@ -498,7 +320,7 @@ bool ring_slave::has_tcp_registration(const tcp_syn_admission &admission) const
     const auto &ip = admission.additional ? ip_address::any_addr() : admission.local_if;
     const auto it = map.find(
         flow_spec_4t_key_ipv4(ip, ip_address::any_addr(), admission.destination.get_in_port(), 0));
-    auto *listener = it != map.end() ? dynamic_cast<tcp_shared_rfs *>(it->second) : nullptr;
+    auto *listener = it != map.end() ? dynamic_cast<rfs_tcp_shared *>(it->second) : nullptr;
     return listener &&
         std::any_of(listener->registrations.begin(), listener->registrations.end(),
                     [&](const tcp_syn_admission &r) {
@@ -531,8 +353,8 @@ bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
         std::unique_ptr<rfs_rule_filter> filter(
             new rfs_rule_filter(inner, admission.destination, admitted));
         allocation_failure = "child-dispatch-allocation";
-        std::unique_ptr<tcp_connection_rfs> child_rfs(
-            new tcp_connection_rfs(flow, std::move(filter), admission, child));
+        std::unique_ptr<rfs_tcp_connection> child_rfs(
+            new rfs_tcp_connection(flow, std::move(filter), admission, child));
         ++physical.counter;
         vlog_printf(VLOG_DEBUG, "tcp-filter-acquire rule=%p priority=%u references=%d\n",
                     physical.rfs_rule_holder, admission.scope.priority, physical.counter);
@@ -560,6 +382,6 @@ bool ring_slave::promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child)
     auto &map = m_steering_ipv4.m_flow_tcp_map;
     auto it = map.find(flow_spec_4t_key_ipv4(flow.get_dst_ip(), flow.get_src_ip(),
                                              flow.get_dst_port(), flow.get_src_port()));
-    auto *r = it != map.end() ? dynamic_cast<tcp_connection_rfs *>(it->second) : nullptr;
+    auto *r = it != map.end() ? dynamic_cast<rfs_tcp_connection *>(it->second) : nullptr;
     return r && r->owner == child && r->promote();
 }

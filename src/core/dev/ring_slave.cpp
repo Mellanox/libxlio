@@ -9,7 +9,8 @@
 #include "ring_slave.h"
 #include "proto/ip_frag.h"
 #include "dev/rfs_mc.h"
-#include "dev/tcp_rx_rfs.h"
+#include "dev/rfs_tcp_connection.h"
+#include "dev/rfs_tcp_shared.h"
 #include "sock/fd_collection.h"
 #include "sock/sockinfo_tcp.h"
 #include "proto/tls.h"
@@ -277,8 +278,8 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
                       flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto itr = m_flow_tcp_map.find(rfs_key);
         if (itr != m_flow_tcp_map.end() &&
-            (dynamic_cast<tcp_shared_rfs *>(itr->second) ||
-             dynamic_cast<tcp_connection_rfs *>(itr->second))) {
+            (dynamic_cast<rfs_tcp_shared *>(itr->second) ||
+             dynamic_cast<rfs_tcp_connection *>(itr->second))) {
             // Managed entries own their sinks and reference counts through registrations.
             // A legacy attachment may never append a second, untracked base-class sink.
             return false;
@@ -537,7 +538,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                                   flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto it = map.find(key);
         if (it != map.end()) {
-            if (auto *child = dynamic_cast<tcp_connection_rfs *>(it->second)) {
+            if (auto *child = dynamic_cast<rfs_tcp_connection *>(it->second)) {
                 if (child->owner != sink) {
                     return false;
                 }
@@ -545,7 +546,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                 child->retire();
                 return true;
             }
-            if (auto *listener = dynamic_cast<tcp_shared_rfs *>(it->second)) {
+            if (auto *listener = dynamic_cast<rfs_tcp_shared *>(it->second)) {
                 auto *logical = dynamic_cast<flow_tuple_with_local_if *>(&flow_spec_5t);
                 auto &regs = listener->registrations;
                 auto first =

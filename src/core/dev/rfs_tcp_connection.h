@@ -3,27 +3,19 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#ifndef XLIO_TCP_RX_RFS_H
-#define XLIO_TCP_RX_RFS_H
+
+#ifndef XLIO_RFS_TCP_CONNECTION_H
+#define XLIO_RFS_TCP_CONNECTION_H
+
 #include "dev/rfs_uc_tcp_gro.h"
+#include "dev/tcp_rx_steering.h"
 #include <memory>
 
-class tcp_shared_rfs : public rfs_uc {
+class rfs_tcp_connection : public rfs_uc_tcp_gro {
 public:
-    using rfs_uc::rfs_uc;
-    // Listener registrations under one software destination key. Each element identifies one
-    // socket, ingress address and physical match. Dispatch selects a matching registration
-    // and copies it before passing the packet to the socket.
-    std::vector<tcp_syn_admission> registrations;
-    const tcp_syn_admission *select(const mem_buf_desc_t *packet) const;
-    ~tcp_shared_rfs() override;
-};
-
-class tcp_connection_rfs : public rfs_uc_tcp_gro {
-public:
-    tcp_connection_rfs(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
+    rfs_tcp_connection(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
                        const tcp_syn_admission &admission, sockinfo_tcp *child);
-    ~tcp_connection_rfs() override;
+    ~rfs_tcp_connection() override;
     bool promote();
     void retire();
     bool rx_dispatch_packet(mem_buf_desc_t *packet, void *ready) override;
@@ -47,4 +39,5 @@ private:
     void release_dispatch();
     void log_exact(const char *action) const;
 };
+
 #endif
