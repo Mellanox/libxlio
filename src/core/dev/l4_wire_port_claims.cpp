@@ -30,6 +30,10 @@ void l4_wire_port_claims::withdraw(in_port_t wire_port)
 {
     std::lock_guard<std::mutex> guard(m_mutex);
     auto it = m_ports.find(wire_port);
+    if (it == m_ports.end()) {
+        vlog_printf(VLOG_WARNING, "Cannot withdraw unregistered wire port %u\n", ntohs(wire_port));
+        return;
+    }
     if (--it->second.registrations == 0) {
         m_ports.erase(it);
     }

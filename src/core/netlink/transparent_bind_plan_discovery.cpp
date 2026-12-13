@@ -122,7 +122,10 @@ static bool nft_available(kernel_table_api &api)
     if (!read_inventory(api, "/proc/sys/kernel/osrelease", release)) {
         throw read_error("reading kernel release for built-in nftables", ENOENT);
     }
-    release = release.substr(0, release.find('\n'));
+    const auto newline = release.find('\n');
+    if (newline != std::string::npos) {
+        release.erase(newline);
+    }
     std::string modules;
     if (read_inventory(api, "/lib/modules/" + release + "/modules.builtin", modules)) {
         return ("\n" + modules + "\n").find("\nkernel/net/netfilter/nf_tables.ko\n") !=
@@ -157,7 +160,7 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
             auto read = [&](const char *backend, const auto &operation) {
                 try {
                     operation();
-                } catch (const read_error &e) {
+                } catch (const transparent_bind_plan_discovery::read_error &e) {
                     if (e.code == EACCES || e.code == EPERM) {
                         result.diagnostic += std::string(backend) + ": ";
                         throw;
