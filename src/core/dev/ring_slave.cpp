@@ -292,7 +292,7 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
             if (safe_mce_sys().tcp_2t_rules) {
                 rule_key.set_in_port(0);
             }
-            auto &ports = m_ring.m_tcp_dst_port_attach_map[l4_rule_scope {}];
+            auto &ports = m_ring.m_legacy_tcp_dst_port_attach_map;
             ++ports[rule_key].counter;
         }
 
@@ -310,14 +310,14 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
             if (safe_mce_sys().tcp_2t_rules) {
                 flow_tuple tcp_2t_only(flow_spec_5t.get_dst_ip(), 0, ip_address::any_addr(), 0,
                                        flow_spec_5t.get_protocol(), flow_spec_5t.get_family());
-                dst_port_filter = new rfs_rule_filter(
-                    m_ring.m_tcp_dst_port_attach_map[l4_rule_scope {}], rule_key, tcp_2t_only);
+                dst_port_filter = new rfs_rule_filter(m_ring.m_legacy_tcp_dst_port_attach_map,
+                                                      rule_key, tcp_2t_only);
             } else if (!force_5t && safe_mce_sys().tcp_3t_rules) {
                 flow_tuple tcp_3t_only(flow_spec_5t.get_dst_ip(), flow_spec_5t.get_dst_port(),
                                        ip_address::any_addr(), 0, flow_spec_5t.get_protocol(),
                                        flow_spec_5t.get_family());
-                dst_port_filter = new rfs_rule_filter(
-                    m_ring.m_tcp_dst_port_attach_map[l4_rule_scope {}], rule_key, tcp_3t_only);
+                dst_port_filter = new rfs_rule_filter(m_ring.m_legacy_tcp_dst_port_attach_map,
+                                                      rule_key, tcp_3t_only);
             }
             try {
                 sockinfo_tcp *tcp_si = dynamic_cast<sockinfo_tcp *>(sink);
@@ -485,18 +485,17 @@ bool steering_handler<KEY4T, KEY2T, HDR>::detach_flow(flow_tuple &flow_spec_5t, 
         }
         BULLSEYE_EXCLUDE_BLOCK_END
 
-        auto &scopes = m_ring.m_tcp_dst_port_attach_map;
+        auto &ports = m_ring.m_legacy_tcp_dst_port_attach_map;
         const bool shared_rule = safe_mce_sys().tcp_3t_rules || safe_mce_sys().tcp_2t_rules;
-        auto scope = shared_rule ? scopes.find(l4_rule_scope {}) : scopes.end();
         rule_filter_map_t::iterator port;
         bool last_reference = false;
-        if (scope != scopes.end()) {
+        if (shared_rule) {
             // A 2-tuple rule uses only the destination IP. Match the key in attach_flow().
             sock_addr rule_key(flow_spec_5t.get_family(), &flow_spec_5t.get_dst_ip(),
                                safe_mce_sys().tcp_2t_rules ? 0U : flow_spec_5t.get_dst_port());
-            port = scope->second.find(rule_key);
+            port = ports.find(rule_key);
             BULLSEYE_EXCLUDE_BLOCK_START
-            if (port == scope->second.end()) {
+            if (port == ports.end()) {
                 ring_logdbg("Could not find matching counter for TCP src port!");
                 BULLSEYE_EXCLUDE_BLOCK_END
             } else {
@@ -508,10 +507,7 @@ bool steering_handler<KEY4T, KEY2T, HDR>::detach_flow(flow_tuple &flow_spec_5t, 
         p_rfs = itr->second;
         p_rfs->detach_flow(sink, rule_extract);
         if (last_reference) {
-            scope->second.erase(port);
-            if (scope->second.empty()) {
-                scopes.erase(scope);
-            }
+            ports.erase(port);
         }
         if (p_rfs->get_num_of_sinks() == 0) {
             BULLSEYE_EXCLUDE_BLOCK_START
@@ -556,7 +552,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                             (logical && logical->get_local_if() != r.local_if)) {
                             return false;
                         }
-                        release_listener_match(r.scope, r.destination, true);
+                        withdraw_tcp_registration(r);
                         return true;
                     });
                 if (first == regs.end()) {

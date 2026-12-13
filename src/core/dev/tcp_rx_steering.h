@@ -15,15 +15,19 @@ class rfs_rule;
 
 void log_tcp_listener_steering(sockinfo_tcp &listener, int parent_fd, int worker_id);
 
+// The listener stores one admission record per registration. Receive dispatch copies
+// the selected record to the callback stack. The ring checks the registration ID again
+// before it uses the two keys to give the pending child its own hardware reference.
 struct tcp_syn_admission {
     // Receive ring that owns this registration. A pending child uses this ring to publish
     // its exact tuple and to release the hardware match that admitted its SYN.
     ring_slave *ring;
     // Listening socket that receives the initial SYN and the packets for a pending child.
-    // The child clears its copy after promotion so it can outlive the listener.
+    // The child keeps the pointer until promotion, then sends packets to its own socket.
     sockinfo_tcp *listener;
     // Outer key of the hardware rule that admitted this SYN. The ring combines this copy
-    // with destination to acquire and release the same rule on behalf of a child.
+    // with the destination key when it attaches a pending child. The child then holds
+    // the match directly and can release its reference after the listener closes.
     l4_rule_scope scope;
     // Inner hardware key with the IPv4 destination network and wire port. Port zero identifies
     // an all-port rule, even when the child's exact wire tuple has a nonzero port.

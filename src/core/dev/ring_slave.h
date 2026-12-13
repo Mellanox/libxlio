@@ -10,6 +10,7 @@
 #include "ring.h"
 #include "tcp_rx_steering.h"
 #include <memory>
+#include <unordered_set>
 #include "dev/net_device_table_mgr.h"
 #include "util/sock_addr.h"
 
@@ -218,6 +219,24 @@ struct counter_and_ibv_flows {
 
 typedef std::unordered_map<sock_addr, struct counter_and_ibv_flows> rule_filter_map_t;
 
+// One entry represents one shared TCP hardware match on this receive ring. The inner
+// map owns the entry. Its address and both key addresses stay valid when either map
+// grows. The ring erases the entry only after the last hardware reference is released.
+struct tcp_shared_match {
+    // The handle directs matching packets to this ring. The count includes each active
+    // listener registration and each child that still receives packets through this rule.
+    counter_and_ibv_flows m_rule;
+    // Points to the outer map key. On the final release the ring uses this key to find
+    // the destination map and to remove the scope if that map becomes empty.
+    const l4_rule_scope *m_scope_key;
+    // Points to the key in the destination map. It identifies the network and wire port
+    // to erase, including port zero when a child arrived through an all-port rule.
+    const sock_addr *m_destination_key;
+};
+// Each destination in one hardware scope owns its match record by value. A child
+// can keep the address of that record while the ring inserts other destinations.
+using tcp_match_map = std::unordered_map<sock_addr, tcp_shared_match>;
+
 class l4_wire_port_claims;
 class ring_slave;
 
@@ -283,9 +302,15 @@ public:
     bool attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
                             const tcp_syn_admission &admission);
     bool promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
-    bool has_tcp_registration(const tcp_syn_admission &admission) const;
-    bool release_listener_match(const l4_rule_scope &scope, const sock_addr &key,
-                                bool withdraw_listener = false);
+    // Check that the original listener registration is still installed on this ring.
+    // Callers hold the receive lock from this check through the admission decision.
+    bool has_tcp_registration(uint64_t registration) const;
+    // Remove one listener registration from the active set. Release its wire-port
+    // claim and its hardware reference. Other users can continue to hold the match.
+    void withdraw_tcp_registration(const tcp_syn_admission &registration);
+    // Drop one hardware reference under the receive lock. The final release removes
+    // the NIC rule and erases the match. The caller must then discard its pointer.
+    void release_listener_match(tcp_shared_match &match);
     void destroy_listener_rule(rfs_rule *rule);
     virtual void inc_cq_moderation_stats() = 0;
 
@@ -324,7 +349,7 @@ protected:
     // The outer key groups shared TCP rules on this ring by their hardware match scope.
     // It contains the client IPv4 network and prefix length, the service prefix length,
     // the worker's source-port mask and value, and the hardware priority. The value for one
-    // l4_rule_scope is a rule_filter_map_t with every destination that shares these criteria.
+    // l4_rule_scope is a tcp_match_map with every destination that shares these criteria.
     // The key at this second level is a sock_addr. It contains the
     // address family, the masked destination network and the TCP wire port. The address
     // and port are in network byte order. Port zero matches all destination ports.
@@ -333,9 +358,8 @@ protected:
     // prefix and local priority. Its inner key selects AF_INET, the local address and bound
     // port. A plan entry supplies the two prefixes and uses fixed-port or all-port priority.
     // Its inner key selects AF_INET, the masked service network and the wire port or zero.
-    // Legacy shared TCP rules use the default outer scope and their existing endpoint keys.
     //
-    // Each inner value is a counter_and_ibv_flows. It holds one NIC rule and the number
+    // Each inner value is a tcp_shared_match. It holds one NIC rule and the number
     // of registrations and children that still use that rule. A listener acquires
     // one reference per registration and releases it on withdrawal. A pending child acquires
     // its own reference to the match that admitted the SYN. In 3T mode the child keeps it
@@ -343,7 +367,14 @@ protected:
     // The last hardware reference destroys the NIC rule and erases its destination entry.
     // The last listener withdrawal separately releases the wire-port claim on the device.
     // The ring erases the outer scope when its inner map is empty.
-    std::unordered_map<l4_rule_scope, rule_filter_map_t> m_tcp_dst_port_attach_map;
+    std::unordered_map<l4_rule_scope, tcp_match_map> m_tcp_dst_port_attach_map;
+    // Legacy TCP attach and detach use this flat map. Its destination keys identify the
+    // shared rules used by the ordinary RFS filter, including IPv6 and TCP 2-tuple rules.
+    rule_filter_map_t m_legacy_tcp_dst_port_attach_map;
+    // Each ID identifies one listener registration that can still admit a SYN on this
+    // ring. Withdrawal removes the ID even if a child keeps the hardware rule alive.
+    // A replacement listener receives a new ID even when it uses the same match.
+    std::unordered_set<uint64_t> m_active_registration_ids;
     rule_filter_map_t m_udp_uc_dst_port_attach_map;
 
     multilock m_lock_ring_rx;
@@ -366,7 +397,7 @@ protected:
 private:
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
-    uint8_t padding[50] = {};
+    uint8_t padding[2] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");

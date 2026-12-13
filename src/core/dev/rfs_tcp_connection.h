@@ -9,11 +9,17 @@
 
 #include "dev/rfs_uc.h"
 #include "dev/tcp_rx_steering.h"
-#include <memory>
 
+// The ring creates one object for the exact wire tuple of each admitted TCP child.
+// It delivers handshake packets to the listener and established packets to the child.
+// It holds a reference to the shared hardware rule for as long as the child uses it.
 class rfs_tcp_connection : public rfs_uc {
+    // True if the SYN arrived through an additional transparent rule. Keep this flag
+    // for diagnostic messages after a 5T child releases its shared rule.
+    bool m_additional;
+
 public:
-    rfs_tcp_connection(flow_tuple &flow, std::unique_ptr<rfs_rule_filter> filter,
+    rfs_tcp_connection(flow_tuple &flow, tcp_shared_match &match,
                        const tcp_syn_admission &admission, sockinfo_tcp *child);
     ~rfs_tcp_connection() override;
     bool promote();
@@ -26,15 +32,19 @@ public:
 private:
     virtual bool dispatch_established(mem_buf_desc_t *packet, void *ready);
     virtual void release_gro() {}
-    // Copy of the registration that admitted the SYN. Pending packets go to its listener.
-    // The child uses its ring and rule keys to release the shared match on promotion or close.
-    tcp_syn_admission m_admission;
-    // Identifier assigned when the child receives its exact map entry. The SYN and promotion
-    // logs use it to trace one handshake across the change from listener to child dispatch.
-    uint64_t m_handshake;
-    // False while the listener processes this child's handshake. Promotion sets it to true
-    // after installing the child sink and, in 5T mode, the exact hardware rule.
-    bool m_established = false;
+    // The listener receives handshake packets while this pointer is set. Promotion
+    // clears it after the child sink and any required exact hardware rule are ready.
+    sockinfo_tcp *m_pending_listener;
+    // The ring owns this match. A non-null pointer holds one hardware reference.
+    // A 3T child keeps it until destruction. A 5T child releases it after its exact
+    // rule is ready. Listener withdrawal can then proceed independently of the child.
+    tcp_shared_match *m_shared_match;
+    // Identifies the listener registration that admitted the SYN. On a later SYN the
+    // ring checks this ID even if another listener now uses the same hardware match.
+    uint64_t m_registration_id;
+    // Identifies the Envoy worker that admitted this connection. The promotion log
+    // uses this value after the listener has finished the handshake. Other callers use -1.
+    int m_worker;
     // The exact map holds one reference. Each active receive callback holds another.
     // Removing the entry releases the map reference. The last callback can then delete the RFS.
     unsigned m_dispatch_refs = 1;

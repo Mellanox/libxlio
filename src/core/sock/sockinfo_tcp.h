@@ -687,17 +687,6 @@ private:
     // Persistent receive shutdown, independent of consumed epoll notifications.
     // Queried under the epoll lock, where taking m_tcp_con_lock would invert locks.
     std::atomic<bool> m_rx_shutdown {false};
-    std::atomic<int32_t> m_snd_buf;
-    uint32_t m_snd_buf_max;
-    // Listener that owns this child's pending handshake. Accept clears the pointer before it
-    // queues the child. The established child releases its steering through its own receive flow.
-    sockinfo_tcp *m_parent;
-    // RSS has three levels: application listener -> RSS child listener -> incoming socket.
-    // m_parent identifies the RSS child listener while the incoming handshake is pending;
-    // it is cleared before the established socket is queued for accept. This separate
-    // pointer records the application listener to wake after both receive locks are
-    // released. Set by accept_lwip_cb and consumed under the socket lock by rx_input_cb.
-    sockinfo_tcp *m_accept_parent_to_wake = nullptr;
     // Cache the IPv4 IP_TRANSPARENT option. A listener with a kernel socket reads the option
     // when it installs its receive rules. Those rules determine which new connections it can
     // admit until it closes. A new child inherits the listener's cached option value.
@@ -711,6 +700,17 @@ private:
     // Each waiter updates the count under m_tcp_con_lock. Close waits for the last one to
     // reacquire the lock and leave the wait before it tears down the socket.
     unsigned m_listen_waiters = 0;
+    std::atomic<int32_t> m_snd_buf;
+    uint32_t m_snd_buf_max;
+    // Listener that owns this child's pending handshake. Accept clears the pointer before it
+    // queues the child. The established child releases its steering through its own receive flow.
+    sockinfo_tcp *m_parent;
+    // RSS has three levels: application listener -> RSS child listener -> incoming socket.
+    // m_parent identifies the RSS child listener while the incoming handshake is pending;
+    // it is cleared before the established socket is queued for accept. This separate
+    // pointer records the application listener to wake after both receive locks are
+    // released. Set by accept_lwip_cb and consumed under the socket lock by rx_input_cb.
+    sockinfo_tcp *m_accept_parent_to_wake = nullptr;
     int install_listen_rules(int backlog);
     // True for the child of a passive open. A transparent child uses this information to look
     // up the route from the original service address back to the client before sending SYN-ACK.

@@ -37,6 +37,6 @@ const tcp_syn_admission *rfs_tcp_shared::select(const mem_buf_desc_t *packet) co
 rfs_tcp_shared::~rfs_tcp_shared()
 {
     for (const auto &r : registrations) {
-        r.ring->release_listener_match(r.scope, r.destination, true);
+        r.ring->withdraw_tcp_registration(r);
     }
 }

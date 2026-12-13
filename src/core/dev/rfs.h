@@ -31,14 +31,12 @@ public:
         , m_flow_tuple(flow_tuple)
     {
     }
-    // Borrowed map of shared rule handles and reference counts. For a managed child it is
-    // the inner map selected by the SYN. The child's reference keeps the entry in that map.
+    // The ring owns this map. The filter looks up the shared hardware handle and count
+    // when a socket attaches or detaches.
     rule_filter_map_t &m_map;
-    // Destination key of the shared rule. A managed child releases this key within its saved
-    // scope. An all-port admission keeps port zero here even for a connection to a fixed port.
+    // Destination used to find the rule in the ring map on each attach and detach.
     sock_addr m_key;
-    // Match tuple used by the shared filter. For a managed child it describes the admitting
-    // destination network and port. The child's own RFS stores the exact peer and service.
+    // Match tuple used to prepare the hardware rule shared by users of this filter.
     flow_tuple m_flow_tuple;
 };
 
@@ -87,8 +85,8 @@ protected:
     flow_tuple m_flow_tuple;
     ring_slave *m_p_ring;
     ring_simple *m_p_ring_simple;
-    // Owned filter for the shared rule. A managed pending child uses it to identify the
-    // admitting match. A 3T child retains it. A 5T child deletes it after installing its own rule.
+    // Optional filter owned by this RFS. Legacy shared rules use it to find their count
+    // in the ring map. Managed TCP children keep this pointer null throughout their life.
     rfs_rule_filter *m_p_rule_filter;
     // Primary NIC rule handle for this RFS. A listener builder transfers its handle to the
     // ring's counted map. A promoted 5T child keeps its exact handle here.
