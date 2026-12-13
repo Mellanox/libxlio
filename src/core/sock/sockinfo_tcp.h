@@ -232,7 +232,6 @@ public:
     {
         return m_listener_phase.load(std::memory_order_acquire) == listener_phase::ready;
     }
-    bool refresh_ip_transparent();
     int accept(struct sockaddr *__addr, socklen_t *__addrlen) override;
     int accept4(struct sockaddr *__addr, socklen_t *__addrlen, int __flags) override;
     int getsockname(sockaddr *__name, socklen_t *__namelen) override;
@@ -474,6 +473,7 @@ private:
     void tcp_timer(int64_t timer_now_us);
     bool poll_and_progress_rx();
     bool check_last_rx_poll_progress(unsigned int prev_sndbuf, bool all_drained);
+    bool refresh_ip_transparent();
     bool attach_tcp_listen_rules(bool ip_transparent);
     bool attach_tcp_pending(const tcp_syn_admission &admission);
     bool promote_tcp_child(bool &found);
@@ -699,8 +699,8 @@ private:
     // released. Set by accept_lwip_cb and consumed under the socket lock by rx_input_cb.
     sockinfo_tcp *m_accept_parent_to_wake = nullptr;
     // Cache the IPv4 IP_TRANSPARENT option. A listener with a kernel socket reads the option
-    // again before admitting a SYN through an additional rule. This observes changes made
-    // through another descriptor for that socket. A new child inherits the listener's value.
+    // when it installs its receive rules. Those rules determine which new connections it can
+    // admit until it closes. A new child inherits the listener's cached option value.
     std::atomic<bool> m_ip_transparent {false};
     enum class listener_phase : uint8_t { inactive, installing, ready };
     // Track rule installation for this listener. Installation can release the socket lock.

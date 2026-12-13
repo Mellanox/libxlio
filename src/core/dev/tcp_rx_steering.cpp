@@ -72,7 +72,7 @@ const tcp_syn_admission *tcp_shared_rfs::select(const mem_buf_desc_t *packet) co
                            r.destination.get_ip_addr().get_in_addr(), r.scope.destination_prefix) &&
             (!r.additional ||
              (packet->rx.tcp.p_tcp_h->syn && !packet->rx.tcp.p_tcp_h->ack &&
-              !packet->rx.tcp.p_tcp_h->rst && r.listener->refresh_ip_transparent()))) {
+              !packet->rx.tcp.p_tcp_h->rst))) {
             return &r;
         }
     }

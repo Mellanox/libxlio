@@ -2,6 +2,8 @@
 
 An application sets `IP_TRANSPARENT` on its listening socket and binds the address and port on which it accepts connections. A transparent bind plan associates that endpoint with additional TCP ports and IPv4 address ranges on the wire. For example, a proxy bound to `0.0.0.0:15001` can accept connections to `203.0.113.7:443` arriving on an offloaded ingress device. The accepted socket sees the original service address and port. Ordinary local delivery to the listener’s bind port continues.
 
+Set `IP_TRANSPARENT` before calling `listen()`. XLIO reads the option when it registers the listener’s receive rules. Detecting later changes to the option for transparent admission is unsupported, including changes through a duplicate file descriptor. Clearing the option leaves existing rules eligible to admit new connections. Setting it on an already registered ordinary listener does not add transparent rules.
+
 ## Choosing the source
 
 | Structured XLIO configuration | Legacy environment variable | Default |
