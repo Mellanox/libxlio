@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
-#include "rfs_tcp_connection.h"
+#include "rfs_tcp_child.h"
 #include "tcp_rx_log.h"
 #include "core/sock/sockinfo_tcp.h"
 
-rfs_tcp_connection::rfs_tcp_connection(flow_tuple &flow, shared_match &match,
-                                       const tcp_syn_admission &admission, sockinfo_tcp *child)
+rfs_tcp_child::rfs_tcp_child(flow_tuple &flow, shared_match &match,
+                             const tcp_syn_admission &admission, sockinfo_tcp *child)
     : rfs_uc(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
     , m_additional(admission.additional)
     , owner(child)
@@ -31,7 +31,7 @@ rfs_tcp_connection::rfs_tcp_connection(flow_tuple &flow, shared_match &match,
     ++m_shared_match->m_rule.counter;
 }
 
-void rfs_tcp_connection::log_exact(const char *action) const
+void rfs_tcp_child::log_exact(const char *action) const
 {
     if (m_additional) {
         vlog_printf(VLOG_DEBUG,
@@ -45,7 +45,7 @@ void rfs_tcp_connection::log_exact(const char *action) const
     }
 }
 
-void rfs_tcp_connection::retire()
+void rfs_tcp_child::retire()
 {
     if (owner->get_rfs_ptr() == this) {
         owner->set_rfs_ptr(nullptr);
@@ -54,14 +54,14 @@ void rfs_tcp_connection::retire()
     release_dispatch();
 }
 
-void rfs_tcp_connection::release_dispatch()
+void rfs_tcp_child::release_dispatch()
 {
     if (!--m_dispatch_refs) {
         delete this;
     }
 }
 
-rfs_tcp_connection::~rfs_tcp_connection()
+rfs_tcp_child::~rfs_tcp_child()
 {
     if (m_rfs_flow) {
         log_exact("release");
@@ -71,7 +71,7 @@ rfs_tcp_connection::~rfs_tcp_connection()
     }
 }
 
-bool rfs_tcp_connection::promote()
+bool rfs_tcp_child::promote()
 {
     if (!m_pending_listener) {
         return true;
@@ -109,7 +109,7 @@ bool rfs_tcp_connection::promote()
     return true;
 }
 
-bool rfs_tcp_connection::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
+bool rfs_tcp_child::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
 {
     // TIME_WAIT reuse passes the original listener to lwIP. A withdrawn registration
     // no longer holds that listener on this ring.
@@ -136,7 +136,7 @@ bool rfs_tcp_connection::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
     return keep;
 }
 
-bool rfs_tcp_connection::dispatch_established(mem_buf_desc_t *packet, void *ready)
+bool rfs_tcp_child::dispatch_established(mem_buf_desc_t *packet, void *ready)
 {
     packet->reset_ref_count();
     return owner->rx_input_cb(packet, ready);

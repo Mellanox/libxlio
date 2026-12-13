@@ -12,7 +12,6 @@
 
 class mem_buf_desc_t;
 class rfs_uc;
-class ring_simple;
 
 // A unicast TCP flow embeds one stream when software Generic Receive Offload (GRO) is enabled.
 // The flow passes received packets to the stream. An accepted child starts doing this after
@@ -40,8 +39,6 @@ private:
 
     // The unicast flow owns this stream. Use its sinks for final delivery after aggregation.
     rfs_uc &m_flow;
-    // The receive ring supplies the GRO manager, queue statistics and buffer reclamation.
-    ring_simple &m_ring;
     // True when m_gro_desc holds a packet chain for delivery. Flush clears this flag before
     // it calls the receiving socket, which can retire the stream during delivery.
     bool m_b_active;

@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
-#ifndef XLIO_RFS_TCP_CONNECTION_H
-#define XLIO_RFS_TCP_CONNECTION_H
+#ifndef XLIO_RFS_TCP_CHILD_H
+#define XLIO_RFS_TCP_CHILD_H
 
 #include "dev/rfs_uc.h"
 #include "dev/tcp_rx_steering.h"
@@ -13,15 +13,15 @@
 // The ring creates one object for the exact wire tuple of each admitted TCP child.
 // It delivers handshake packets to the listener and established packets to the child.
 // It holds a reference to the shared hardware rule for as long as the child uses it.
-class rfs_tcp_connection : public rfs_uc {
+class rfs_tcp_child : public rfs_uc {
     // True if the SYN arrived through an additional transparent rule. Keep this flag
     // for diagnostic messages after a 5T child releases its shared rule.
     bool m_additional;
 
 public:
-    rfs_tcp_connection(flow_tuple &flow, shared_match &match, const tcp_syn_admission &admission,
-                       sockinfo_tcp *child);
-    ~rfs_tcp_connection() override;
+    rfs_tcp_child(flow_tuple &flow, shared_match &match, const tcp_syn_admission &admission,
+                  sockinfo_tcp *child);
+    ~rfs_tcp_child() override;
     bool promote();
     void retire();
     bool rx_dispatch_packet(mem_buf_desc_t *packet, void *ready) override;

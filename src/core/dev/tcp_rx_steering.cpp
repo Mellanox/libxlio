@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 #include "tcp_rx_steering.h"
-#include "rfs_tcp_connection_gro.h"
+#include "rfs_tcp_child_gro.h"
 #include "rfs_tcp_shared.h"
 #include "tcp_rx_log.h"
 #include "core/proto/transparent_bind_plan.h"
@@ -354,11 +354,11 @@ bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
     auto &match = m_tcp_dst_port_attach_map.at(admission.scope).at(admission.destination);
     const char *allocation_failure = "child-dispatch-allocation";
     try {
-        std::unique_ptr<rfs_tcp_connection> child_rfs;
+        std::unique_ptr<rfs_tcp_child> child_rfs;
         if (safe_mce_sys().gro_streams_max) {
-            child_rfs.reset(new rfs_tcp_connection_gro(flow, match, admission, child));
+            child_rfs.reset(new rfs_tcp_child_gro(flow, match, admission, child));
         } else {
-            child_rfs.reset(new rfs_tcp_connection(flow, match, admission, child));
+            child_rfs.reset(new rfs_tcp_child(flow, match, admission, child));
         }
         vlog_printf(VLOG_DEBUG, "tcp-filter-acquire rule=%p priority=%u references=%d\n",
                     match.m_rule.rfs_rule_holder, admission.scope.priority, match.m_rule.counter);
@@ -386,6 +386,6 @@ bool ring_slave::promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child)
     auto &map = m_steering_ipv4.m_flow_tcp_map;
     auto it = map.find(flow_spec_4t_key_ipv4(flow.get_dst_ip(), flow.get_src_ip(),
                                              flow.get_dst_port(), flow.get_src_port()));
-    auto *r = it != map.end() ? dynamic_cast<rfs_tcp_connection *>(it->second) : nullptr;
+    auto *r = it != map.end() ? dynamic_cast<rfs_tcp_child *>(it->second) : nullptr;
     return r && r->owner == child && r->promote();
 }

@@ -40,12 +40,12 @@ inline bool ipv6_check(const struct ip6_hdr &p_ip6_h)
 
 tcp_gro_stream::tcp_gro_stream(rfs_uc &flow) noexcept
     : m_flow(flow)
-    , m_ring(*flow.m_p_ring_simple)
     , m_b_active(false)
     , m_b_reserved(false)
     , m_gro_desc {}
-    , m_n_buf_max(m_ring.m_gro_mgr.get_buf_max())
-    , m_n_byte_max(m_ring.m_gro_mgr.get_byte_max() - m_ring.get_mtu())
+    , m_n_buf_max(flow.get_ring_simple()->m_gro_mgr.get_buf_max())
+    , m_n_byte_max(flow.get_ring_simple()->m_gro_mgr.get_byte_max() -
+                   flow.get_ring_simple()->get_mtu())
     , m_pcb(nullptr)
 {
 }
@@ -53,6 +53,7 @@ tcp_gro_stream::tcp_gro_stream(rfs_uc &flow) noexcept
 bool tcp_gro_stream::rx_dispatch_packet(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info,
                                         void *pv_fd_ready_array /* = NULL */)
 {
+    auto *ring = m_flow.get_ring_simple();
     struct iphdr *p_ip_h = p_rx_pkt_mem_buf_desc_info->rx.tcp.p_ip4_h;
     struct ip6_hdr *p_ip6_h = p_rx_pkt_mem_buf_desc_info->rx.tcp.p_ip6_h;
     struct tcphdr *p_tcp_h = p_rx_pkt_mem_buf_desc_info->rx.tcp.p_tcp_h;
@@ -70,7 +71,7 @@ bool tcp_gro_stream::rx_dispatch_packet(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_in
 #endif
 
     if (!m_b_active) {
-        if (!m_b_reserved && m_ring.m_gro_mgr.is_stream_max()) {
+        if (!m_b_reserved && ring->m_gro_mgr.is_stream_max()) {
             goto out;
         }
     }
@@ -103,7 +104,7 @@ bool tcp_gro_stream::rx_dispatch_packet(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_in
 
     if (unlikely(!m_b_active)) {
         if (!m_b_reserved) {
-            m_b_reserved = m_ring.m_gro_mgr.reserve_stream(this);
+            m_b_reserved = ring->m_gro_mgr.reserve_stream(this);
         }
         init_gro_desc(p_rx_pkt_mem_buf_desc_info, tot_len, p_tcp_h);
         m_b_active = true;
@@ -133,7 +134,7 @@ out:
         flush_gro_desc(pv_fd_ready_array);
     }
 
-    cq_stats_t &cq_stats = *m_ring.m_p_cq_mgr_rx->m_p_cq_stat;
+    cq_stats_t &cq_stats = *ring->m_p_cq_mgr_rx->m_p_cq_stat;
     cq_stats.n_rx_gro_packets++;
     cq_stats.n_rx_gro_frags += 1;
     cq_stats.n_rx_gro_bytes += p_rx_pkt_mem_buf_desc_info->lwip_pbuf.tot_len;
@@ -180,7 +181,7 @@ bool tcp_gro_stream::add_packet(mem_buf_desc_t *mem_buf_desc, void *payload_ptr,
 void tcp_gro_stream::release()
 {
     if (m_b_reserved) {
-        m_ring.m_gro_mgr.remove_stream(this);
+        m_flow.get_ring_simple()->m_gro_mgr.remove_stream(this);
     }
 }
 
@@ -202,6 +203,8 @@ void tcp_gro_stream::flush_gro_desc(void *pv_fd_ready_array)
         return;
     }
 
+    // Delivery can retire the flow. Keep the ring available to reclaim an unused buffer.
+    auto *ring = m_flow.get_ring_simple();
     if (m_gro_desc.m_buf_count > 1) {
         if (m_gro_desc.m_first->rx.tcp.p_ip4_h->version == 4) {
             m_gro_desc.m_first->rx.tcp.p_ip4_h->tot_len = htons(m_gro_desc.m_ip_tot_len);
@@ -240,13 +243,12 @@ void tcp_gro_stream::flush_gro_desc(void *pv_fd_ready_array)
                ntohs(m_gro_desc.m_tcp_header->window), m_gro_desc.m_ip_tot_len,
                m_gro_desc.m_buf_count);
 
-    cq_stats_t &cq_stats = *m_ring.m_p_cq_mgr_rx->m_p_cq_stat;
+    cq_stats_t &cq_stats = *ring->m_p_cq_mgr_rx->m_p_cq_stat;
     cq_stats.n_rx_gro_packets++;
     cq_stats.n_rx_gro_frags += m_gro_desc.m_buf_count;
     cq_stats.n_rx_gro_bytes += m_gro_desc.m_first->lwip_pbuf.tot_len;
 
     auto *first = m_gro_desc.m_first;
-    auto *ring = &m_ring;
     m_b_active = false;
     if (!m_flow.rfs_uc::rx_dispatch_packet(first, pv_fd_ready_array)) {
         ring->reclaim_recv_buffers_no_lock(first);
@@ -288,7 +290,7 @@ bool tcp_gro_stream::tcp_check(mem_buf_desc_t *mem_buf_desc, tcphdr *p_tcp_h)
 
     // Set PCB once here since in constructor we don't have sockinfo yet
     if (unlikely(!m_pcb)) {
-        sockinfo_tcp *sock = dynamic_cast<sockinfo_tcp *>(m_flow.m_sinks_list[0]);
+        sockinfo_tcp *sock = dynamic_cast<sockinfo_tcp *>(m_flow.get_first_sink());
         if (unlikely(!sock)) {
             __log_err("sockinfo_tcp is null, can't check for already received packets");
             return true;

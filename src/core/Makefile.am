@@ -85,10 +85,10 @@ libxlio_la_SOURCES := \
 	dev/tcp_rx_log.h \
 	dev/tcp_gro_stream.cpp \
 	dev/tcp_gro_stream.h \
-	dev/rfs_tcp_connection_gro.cpp \
-	dev/rfs_tcp_connection_gro.h \
-	dev/rfs_tcp_connection.cpp \
-	dev/rfs_tcp_connection.h \
+	dev/rfs_tcp_child_gro.cpp \
+	dev/rfs_tcp_child_gro.h \
+	dev/rfs_tcp_child.cpp \
+	dev/rfs_tcp_child.h \
 	dev/rfs_tcp_shared.cpp \
 	dev/rfs_tcp_shared.h \
 	dev/rfs.cpp \
