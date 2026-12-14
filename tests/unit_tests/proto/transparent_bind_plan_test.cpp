@@ -224,6 +224,7 @@ TEST(transparent_bind_plan_discovery, distinguishes_denial_from_empty_tables)
     kernel.m_legacy_error = ENOENT;
     auto plan = discover_transparent_bind_plan(kernel);
     EXPECT_EQ(transparent_bind_plan_status::denied, plan.m_status);
+    EXPECT_EQ(EPERM, plan.m_scan_error);
     EXPECT_TRUE(plan.m_listeners.empty());
 }
 using wire = std::vector<uint8_t>;
@@ -357,6 +358,9 @@ public:
     // Attach the worker chain to prerouting at the same priority as the first chain.
     // Tests can then check both possible hook orders in one nftables snapshot.
     bool m_tied_hooks = false;
+    // The fixture can attach the prerouting chain to one named device. The scanner
+    // must distinguish this unsupported policy from a failure to read the table.
+    bool m_device_hook = false;
     // Makes the next and subsequent receives report MSG_TRUNC. Tests use this flag to verify
     // that discovery rejects incomplete datagrams.
     bool m_truncate = false;
@@ -403,10 +407,12 @@ public:
                       joined({str(NFTA_TABLE_NAME, "mangle"), num(NFTA_TABLE_FLAGS, 0)}), true);
             break;
         case NFT_MSG_GETCHAIN: {
-            const auto hook = joined({attr(NFTA_CHAIN_HOOK,
-                                           joined({num(NFTA_HOOK_HOOKNUM, NF_INET_PRE_ROUTING),
-                                                   num(NFTA_HOOK_PRIORITY, -150)})),
-                                      num(NFTA_CHAIN_POLICY, NF_ACCEPT)});
+            const auto hook =
+                joined({attr(NFTA_CHAIN_HOOK,
+                             joined({num(NFTA_HOOK_HOOKNUM, NF_INET_PRE_ROUTING),
+                                     num(NFTA_HOOK_PRIORITY, -150),
+                                     m_device_hook ? str(NFTA_HOOK_DEV, "sf-in") : wire {}})),
+                        num(NFTA_CHAIN_POLICY, NF_ACCEPT)});
             add_reply(
                 NFT_MSG_NEWCHAIN,
                 joined({str(NFTA_CHAIN_TABLE, "mangle"), str(NFTA_CHAIN_NAME, "prerouting"), hook}),
@@ -567,8 +573,21 @@ TEST(transparent_bind_plan_discovery, unsupported_reachable_expression_withholds
     auto plan = discover_transparent_bind_plan(kernel);
     EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.m_status);
     ASSERT_EQ(1U, plan.entry_count());
+    EXPECT_EQ(0, plan.m_scan_error);
     EXPECT_EQ(443U, plan.m_listeners[0].m_entries.at(0).m_wire_port);
 }
+TEST(transparent_bind_plan_discovery, device_bound_prerouting_is_an_unsupported_policy)
+{
+    nft_fixture kernel;
+    kernel.m_device_hook = true;
+    kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.m_status);
+    EXPECT_EQ(0, plan.m_scan_error);
+    EXPECT_TRUE(plan.m_listeners.empty());
+    EXPECT_NE(std::string::npos, plan.m_diagnostic.find("device-bound prerouting chain"));
+}
+
 TEST(transparent_bind_plan_discovery, truncated_nft_dump_and_broken_legacy_offsets_fail_closed)
 {
     nft_fixture kernel;
@@ -581,6 +600,7 @@ TEST(transparent_bind_plan_discovery, truncated_nft_dump_and_broken_legacy_offse
     reinterpret_cast<xlio_ipt_entry *>(legacy.m_blob.data())->next_offset = 1;
     auto bad = discover_transparent_bind_plan(legacy);
     EXPECT_EQ(transparent_bind_plan_status::failed, bad.m_status);
+    EXPECT_EQ(EBADMSG, bad.m_scan_error);
     EXPECT_TRUE(bad.m_listeners.empty());
 }
 TEST(transparent_bind_plan_discovery, nft_changes_generation_during_dump_retries_whole_snapshot)
@@ -667,7 +687,38 @@ TEST(transparent_bind_plan_discovery, unrelated_udp_and_unreachable_rules_do_not
     ASSERT_EQ(1U, plan.entry_count());
     EXPECT_EQ(443U, plan.m_listeners[0].m_entries.at(0).m_wire_port);
 }
-TEST(transparent_bind_plan_discovery, unbounded_recursive_jump_disables_automatic_fallback)
+TEST(transparent_bind_plan_discovery, predicate_expansion_limit_is_unsupported_policy)
+{
+    nft_fixture kernel;
+    // Each negated address or port splits a range. Combining the three fields produces
+    // more regions than the compiler can retain, although the kernel supplied a valid rule.
+    wire predicates;
+    for (unsigned offset : {12U, 16U}) {
+        predicates =
+            joined({predicates,
+                    expression("payload",
+                               {num(NFTA_PAYLOAD_DREG, NFT_REG_1),
+                                num(NFTA_PAYLOAD_BASE, NFT_PAYLOAD_NETWORK_HEADER),
+                                num(NFTA_PAYLOAD_OFFSET, offset), num(NFTA_PAYLOAD_LEN, 4)})});
+        for (uint32_t i = 2; i <= 34; i += 2) {
+            uint32_t address = htonl(i);
+            predicates = joined({predicates, cmp(raw(&address, sizeof(address)), true)});
+        }
+    }
+    predicates = joined({predicates, load_dport()});
+    for (uint16_t i = 2; i <= 34; i += 2) {
+        uint16_t port = htons(i);
+        predicates = joined({predicates, cmp(raw(&port, sizeof(port)), true)});
+    }
+    kernel.add("prerouting", joined({predicates, tproxy(15001)}));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.m_status) << plan.m_diagnostic;
+    EXPECT_EQ(0, plan.m_scan_error);
+    EXPECT_TRUE(plan.m_listeners.empty());
+    EXPECT_NE(std::string::npos, plan.m_diagnostic.find("rule predicate expansion"));
+}
+
+TEST(transparent_bind_plan_discovery, unbounded_recursive_jump_is_unsupported)
 {
     nft_fixture kernel;
     kernel.add("prerouting", verdict(NFT_JUMP, "worker"));
@@ -734,7 +785,6 @@ TEST(transparent_bind_plan_discovery,
         EXPECT_NE(std::string::npos, plan.m_diagnostic.find(detail))
             << detail << " in " << plan.m_diagnostic;
     }
-    EXPECT_FALSE(plan.allows_fallback("sf-in", 443));
     EXPECT_TRUE(any_entry(plan, [](const auto &listener, const auto &e) {
         return e.m_wire_port == 80 && listener.m_target_port == 15001;
     }));
@@ -818,8 +868,8 @@ TEST(transparent_bind_plan_discovery, denied_legacy_read_overrides_visible_redir
     const auto plan = discover_transparent_bind_plan(kernel);
     EXPECT_EQ(transparent_bind_plan_status::denied, plan.m_status);
     EXPECT_TRUE(plan.m_listeners.empty());
-    EXPECT_FALSE(plan.has_auto_fallback());
     EXPECT_NE(std::string::npos, plan.m_diagnostic.find("legacy mangle"));
+    EXPECT_EQ(EACCES, plan.m_scan_error);
     EXPECT_NE(std::string::npos, plan.m_diagnostic.find(strerror(EACCES)));
 }
 TEST(transparent_bind_plan_discovery, skips_backends_that_are_absent_from_inventory)
@@ -831,7 +881,6 @@ TEST(transparent_bind_plan_discovery, skips_backends_that_are_absent_from_invent
         const auto plan = discover_transparent_bind_plan(kernel);
         EXPECT_EQ(transparent_bind_plan_status::complete, plan.m_status);
         EXPECT_TRUE(plan.m_listeners.empty());
-        EXPECT_FALSE(plan.has_auto_fallback());
         EXPECT_EQ(0U, kernel.m_generations);
         EXPECT_EQ(0U, kernel.m_legacy_sockets);
     }
@@ -845,7 +894,6 @@ TEST(transparent_bind_plan_discovery, scans_builtin_nft_without_registering_lega
     kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
     const auto plan = discover_transparent_bind_plan(kernel);
     ASSERT_EQ(1U, plan.entry_count());
-    EXPECT_TRUE(plan.has_auto_fallback());
     EXPECT_EQ(0U, kernel.m_legacy_sockets);
 }
 
@@ -876,7 +924,7 @@ TEST(transparent_bind_plan_discovery, permission_denied_in_inventory_names_the_f
     const auto plan = discover_transparent_bind_plan(kernel);
     EXPECT_EQ(transparent_bind_plan_status::denied, plan.m_status);
     EXPECT_NE(std::string::npos, plan.m_diagnostic.find("/proc/thread-self/net/ip_tables_names"));
-    EXPECT_FALSE(plan.has_auto_fallback());
+    EXPECT_EQ(EACCES, plan.m_scan_error);
     EXPECT_EQ(0U, kernel.m_legacy_sockets);
 }
 TEST(transparent_bind_plan_discovery, detects_nft_module_appearance_during_legacy_scan)
@@ -948,7 +996,7 @@ TEST(transparent_bind_plan_discovery, nft_and_legacy_are_read_from_a_common_snap
     EXPECT_EQ(transparent_bind_plan_status::complete, plan.m_status) << plan.m_diagnostic;
     EXPECT_EQ(4U, kernel.m_generations);
 }
-TEST(transparent_bind_plan_discovery, visible_drop_with_permission_denial_rejects_fallback)
+TEST(transparent_bind_plan_discovery, visible_drop_with_permission_denial_reports_denied)
 {
     nft_fixture kernel;
     kernel.m_legacy_error = EPERM;
@@ -957,8 +1005,7 @@ TEST(transparent_bind_plan_discovery, visible_drop_with_permission_denial_reject
     EXPECT_EQ(transparent_bind_plan_status::denied, plan.m_status);
     EXPECT_TRUE(plan.m_listeners.empty());
 }
-TEST(transparent_bind_plan_discovery,
-     a_reachable_drop_with_no_redirect_does_not_enable_broad_fallback)
+TEST(transparent_bind_plan_discovery, a_reachable_drop_with_no_redirect_leaves_an_empty_plan)
 {
     for (bool inverse : {false, true}) {
         nft_fixture kernel;
@@ -970,10 +1017,6 @@ TEST(transparent_bind_plan_discovery,
         const auto plan = discover_transparent_bind_plan(kernel);
         ASSERT_EQ(transparent_bind_plan_status::complete, plan.m_status) << plan.m_diagnostic;
         EXPECT_TRUE(plan.m_listeners.empty());
-        EXPECT_FALSE(plan.allows_fallback("sf-in", 443));
-        EXPECT_FALSE(plan.allows_fallback("sf-other", 443));
-        EXPECT_FALSE(plan.allows_fallback("sf-in", 80));
-        EXPECT_FALSE(plan.allows_fallback("sf-other", 80));
     }
 }
 TEST(transparent_bind_plan_discovery, native_and_legacy_fixed_exception_then_all_ports)
@@ -1047,7 +1090,6 @@ TEST(transparent_bind_plan_discovery, port_preserving_redirect_excludes_an_earli
             EXPECT_NE(std::string::npos, plan.m_diagnostic.find(detail))
                 << detail << " in " << plan.m_diagnostic;
         }
-        EXPECT_FALSE(plan.allows_fallback("sf-in", 444));
     }
 }
 

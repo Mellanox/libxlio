@@ -306,6 +306,14 @@ static void write_transparent_bind_plan(FILE *f)
             "%s\ntransparent_bind_plan_entries: %zu\n",
             plan->m_manual ? "manual" : "kernel", transparent_bind_plan_status_name(plan->m_status),
             plan->entry_count());
+    if (plan->m_status == transparent_bind_plan_status::complete ||
+        plan->m_status == transparent_bind_plan_status::unsupported) {
+        try {
+            fprintf(f, "transparent_bind_plan_json: %s\n", plan->to_json().c_str());
+        } catch (const std::bad_alloc &) {
+            fprintf(f, "transparent_bind_plan_diagnostic: insufficient memory to export JSON\n");
+        }
+    }
     if (!plan->m_diagnostic.empty()) {
         fprintf(f, "transparent_bind_plan_diagnostic: %s\n", plan->m_diagnostic.c_str());
     }
@@ -322,14 +330,6 @@ static void write_transparent_bind_plan(FILE *f)
                 inet_ntop(AF_INET, &entry.m_dst_network, dst, sizeof(dst)), entry.m_dst_prefix,
                 entry.m_origin.c_str());
         }
-    }
-    for (const auto &drop : plan->m_drops) {
-        fprintf(f, "transparent_bind_plan_fallback_exclusion: interface=%s ports=%u-%u",
-                drop.m_ifname.c_str(), drop.m_first_port, drop.m_last_port);
-        for (const auto &name : drop.m_excluded_interfaces) {
-            fprintf(f, " except=%s", name.c_str());
-        }
-        fputc('\n', f);
     }
     auto &c = g_tuning_report_counters;
     fprintf(f,

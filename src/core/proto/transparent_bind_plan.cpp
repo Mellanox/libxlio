@@ -9,6 +9,7 @@
 #include "vlogger/vlogger.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace {
@@ -52,8 +53,7 @@ const transparent_bind_plan *get_transparent_bind_plan()
     return cache->get_plan(
         [] { return discover_transparent_bind_plan(); },
         [](const transparent_bind_plan &plan) {
-            const bool denied = plan.m_status == transparent_bind_plan_status::denied;
-            const auto level = denied                                     ? VLOG_ERROR
+            const auto level = plan.m_scan_error                          ? VLOG_ERROR
                 : plan.m_status == transparent_bind_plan_status::complete ? VLOG_DEBUG
                                                                           : VLOG_WARNING;
             vlog_printf(level, "Transparent bind plan discovery: entries=%zu status=%s\n",
@@ -73,11 +73,9 @@ const transparent_bind_plan *get_transparent_bind_plan()
                     ++pos;
                 }
             }
-            if (denied) {
-                vlog_printf(VLOG_ERROR,
-                            "Automatic transparent bind plan discovery requires permission to read "
-                            "the firewall policy. Terminating the process.\n");
-                std::_Exit(EXIT_FAILURE);
+            if (plan.m_scan_error) {
+                vlog_printf(VLOG_ERROR, "Transparent listen failed during firewall discovery: %s\n",
+                            strerror(plan.m_scan_error));
             }
         });
 }

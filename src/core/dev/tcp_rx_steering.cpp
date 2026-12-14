@@ -133,7 +133,7 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
     const auto *plan = ip_transparent &&
             std::any_of(interfaces.begin(), interfaces.end(),
                         [](const l4_rx_interface &iface) { return iface.bind_additional; })
-        ? get_transparent_bind_plan()
+        ? peek_transparent_bind_plan()
         : nullptr;
     std::lock_guard<decltype(m_lock_ring_rx)> guard(m_lock_ring_rx);
     auto &dispatch = m_steering_ipv4.m_flow_tcp_map;
@@ -261,7 +261,6 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
     try {
         for (const auto &iface : interfaces) {
             if (plan && iface.bind_additional) {
-                transparent_bind_plan_entry fallback;
                 std::map<uint16_t, std::vector<const transparent_bind_plan_entry *>> groups;
                 for (const auto &target_listener : plan->m_listeners) {
                     for (const auto &entry : target_listener.m_entries) {
@@ -273,13 +272,6 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                             groups[port].push_back(&entry);
                         }
                     }
-                }
-                // Device selection requests additional rules here only for a matching entry
-                // or for the automatic wildcard-bind fallback. With no matching entry, use
-                // the bound port if the firewall allows that fallback on this device.
-                if (groups.empty() && bound.get_ip_addr().is_anyaddr() &&
-                    plan->allows_fallback(iface.name, bound_port)) {
-                    groups[bound_port].push_back(&fallback);
                 }
                 for (const auto &group : groups) {
                     if (!install(iface, group.first, true, group.second)) {

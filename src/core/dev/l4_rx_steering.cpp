@@ -8,10 +8,21 @@
 #include "core/tuning_report_printer.h"
 #include "vlogger/vlogger.h"
 #include <algorithm>
+#include <cerrno>
+
+int l4_rx_device_selection::prepare()
+{
+    const auto *plan = get_transparent_bind_plan();
+    if (plan && plan->m_scan_error) {
+        errno = plan->m_scan_error;
+        return -1;
+    }
+    return 0;
+}
 
 void l4_rx_device_selection::select(const sock_addr &bound)
 {
-    const auto *plan = get_transparent_bind_plan();
+    const auto *plan = peek_transparent_bind_plan();
     if (!plan) {
         return;
     }
@@ -29,16 +40,17 @@ void l4_rx_device_selection::select(const sock_addr &bound)
             }
         }
     }
-    m_bind_fallback = plan->has_auto_fallback() && !m_any_device && m_required.empty() && !ip;
+    if (!has_additional_rules()) {
+        vlog_printf(VLOG_WARNING,
+                    "No matching transparent bind plan entry for listener %s. "
+                    "Only ordinary local bind rules will be installed.\n",
+                    bound.to_str_ip_port(true).c_str());
+    }
 }
 
-bool l4_rx_device_selection::includes(const std::string &device, in_port_t bound_port) const
+bool l4_rx_device_selection::includes(const std::string &device) const
 {
-    if (m_any_device || m_required.count(device)) {
-        return true;
-    }
-    const auto *plan = m_bind_fallback ? peek_transparent_bind_plan() : nullptr;
-    return plan && plan->allows_fallback(device, ntohs(bound_port));
+    return m_any_device || m_required.count(device);
 }
 
 bool l4_rx_device_selection::covered_by(const std::set<std::string> &devices) const

@@ -49,11 +49,11 @@ std::string string_value(json_object *item)
     return value;
 }
 
-uint16_t port_number(json_object *value)
+uint16_t port_number(json_object *value, int minimum)
 {
     require(json_object_is_type(value, json_type_int), "Expected integer port");
     const auto port = json_object_get_int64(value);
-    require(port > 0 && port <= UINT16_MAX, "Port out of range");
+    require(port >= minimum && port <= UINT16_MAX, "Port out of range");
     return static_cast<uint16_t>(port);
 }
 
@@ -85,7 +85,9 @@ void read_manual(transparent_bind_plan &plan, const char *path)
         throw std::ios_base::failure("Cannot open transparent bind plan",
                                      std::error_code(errno, std::generic_category()));
     }
-    constexpr size_t max_bytes = 1024U * 1024U;
+    // Allow a compact export of all 4096 entries, even if each listener owns only one
+    // entry and JSON must escape every byte of a maximum-length interface name.
+    constexpr size_t max_bytes = 2U * 1024U * 1024U;
     std::vector<char> bytes(max_bytes + 1);
     input.read(bytes.data(), bytes.size());
     auto size = input.gcount();
@@ -115,7 +117,7 @@ void read_manual(transparent_bind_plan &plan, const char *path)
         auto &target = plan.m_listeners.back();
         target.m_target_ip =
             address(string_value(field(listener, "bind_address", json_type_string)));
-        target.m_target_port = port_number(field(listener, "listen_port", json_type_int));
+        target.m_target_port = port_number(field(listener, "listen_port", json_type_int), 0);
         auto *entries = field(listener, "entries", json_type_array);
         for (size_t j = 0; j < json_object_array_length(entries); ++j) {
             transparent_bind_plan_entry entry;
@@ -127,7 +129,7 @@ void read_manual(transparent_bind_plan &plan, const char *path)
                 require(string_value(wire_port) == "any", "Invalid wildcard port");
                 entry.m_wire_port = 0;
             } else {
-                entry.m_wire_port = port_number(wire_port);
+                entry.m_wire_port = port_number(wire_port, 1);
             }
             prefix(string_value(field(item, "source", json_type_string)), entry.m_src_network,
                    entry.m_src_prefix);
@@ -148,6 +150,27 @@ bool valid_interface(const std::string &name)
           name.find('\0') == std::string::npos));
 }
 
+// The parent takes ownership on success. Free the unattached value if insertion fails.
+json_object *append_json(json_object *parent, const char *key, json_object *value)
+{
+    if (!value) {
+        throw std::bad_alloc();
+    }
+    const int rc =
+        key ? json_object_object_add(parent, key, value) : json_object_array_add(parent, value);
+    if (rc < 0) {
+        json_object_put(value);
+        throw std::bad_alloc();
+    }
+    return value;
+}
+
+std::string ipv4_text(in_addr_t address)
+{
+    char text[INET_ADDRSTRLEN];
+    return inet_ntop(AF_INET, &address, text, sizeof(text));
+}
+
 std::string endpoint(in_addr_t ip, uint16_t port)
 {
     char text[INET_ADDRSTRLEN];
@@ -156,6 +179,41 @@ std::string endpoint(in_addr_t ip, uint16_t port)
 }
 
 } //namespace
+
+std::string transparent_bind_plan::to_json() const
+{
+    json_object_handle root(json_object_new_object());
+    if (!root) {
+        throw std::bad_alloc();
+    }
+    append_json(root.get(), "version", json_object_new_int(1));
+    auto *listeners = append_json(root.get(), "listeners", json_object_new_array());
+    for (const auto &listener : m_listeners) {
+        auto *target = append_json(listeners, nullptr, json_object_new_object());
+        append_json(target, "bind_address",
+                    json_object_new_string(ipv4_text(listener.m_target_ip).c_str()));
+        append_json(target, "listen_port", json_object_new_int(listener.m_target_port));
+        auto *entries = append_json(target, "entries", json_object_new_array());
+        for (const auto &entry : listener.m_entries) {
+            auto *item = append_json(entries, nullptr, json_object_new_object());
+            append_json(item, "interface", json_object_new_string(entry.m_ifname.c_str()));
+            append_json(item, "wire_port",
+                        entry.m_wire_port ? json_object_new_int(entry.m_wire_port)
+                                          : json_object_new_string("any"));
+            const auto source =
+                ipv4_text(entry.m_src_network) + "/" + std::to_string(entry.m_src_prefix);
+            const auto destination =
+                ipv4_text(entry.m_dst_network) + "/" + std::to_string(entry.m_dst_prefix);
+            append_json(item, "source", json_object_new_string(source.c_str()));
+            append_json(item, "destination", json_object_new_string(destination.c_str()));
+        }
+    }
+    const char *document = json_object_to_json_string_ext(root.get(), JSON_C_TO_STRING_PLAIN);
+    if (!document) {
+        throw std::bad_alloc();
+    }
+    return document;
+}
 
 size_t transparent_bind_plan::entry_count() const
 {
@@ -220,7 +278,7 @@ void transparent_bind_plan::validate() const
                                         " at listeners[" + std::to_string(pos.first->second) +
                                         "] and " + origin);
         }
-        if (m_manual) {
+        if (listener.m_entries.empty()) {
             check_listener(key.first, key.second, origin);
         }
     }
@@ -245,9 +303,7 @@ void transparent_bind_plan::validate() const
             }
             const uint16_t port =
                 listener.m_target_port ? listener.m_target_port : entry.m_wire_port;
-            if (!m_manual) {
-                check_listener(listener.m_target_ip, port, entry.m_origin);
-            }
+            check_listener(listener.m_target_ip, port, entry.m_origin);
             // Entries in this record all select the same endpoint. Compare each entry
             // with the entries of earlier listeners to detect conflicting owners.
             for (auto previous = m_listeners.begin(); previous != current; ++previous) {
@@ -323,12 +379,18 @@ const transparent_bind_plan *transparent_bind_plan_cache::get_plan(
 {
     if (m_source == transparent_bind_plan_source::automatic) {
         std::call_once(m_scan_once, [&] {
+            bool scan_completed = false;
             try {
                 m_plan = scan();
+                scan_completed = true;
                 m_plan.validate();
+            } catch (const std::bad_alloc &) {
+                m_plan = {};
+                m_plan.m_scan_error = ENOMEM;
+                m_plan.m_status = transparent_bind_plan_status::failed;
             } catch (const std::exception &err) {
+                m_plan.m_scan_error = scan_completed ? 0 : EIO;
                 m_plan.m_listeners.clear();
-                m_plan.m_drops.clear();
                 m_plan.m_status = transparent_bind_plan_status::failed;
                 if (!m_plan.m_diagnostic.empty()) {
                     m_plan.m_diagnostic += "\n";
@@ -344,38 +406,14 @@ const transparent_bind_plan *transparent_bind_plan_cache::get_plan(
     return snapshot();
 }
 
-bool transparent_bind_plan::allows_fallback(const std::string &ifname, uint16_t port) const
-{
-    if (!has_auto_fallback()) {
-        return false;
-    }
-    for (const auto &listener : m_listeners) {
-        for (const auto &entry : listener.m_entries) {
-            if ((entry.m_ifname == "*" || entry.m_ifname == ifname) &&
-                (!entry.m_wire_port || entry.m_wire_port == port)) {
-                return false;
-            }
-        }
-    }
-    for (const auto &drop : m_drops) {
-        if (drop.m_first_port <= port && port <= drop.m_last_port &&
-            (drop.m_ifname == "*" || drop.m_ifname == ifname) &&
-            std::find(drop.m_excluded_interfaces.begin(), drop.m_excluded_interfaces.end(),
-                      ifname) == drop.m_excluded_interfaces.end()) {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool transparent_bind_plan::match_wire_port(const transparent_bind_plan_listener &listener,
                                             const transparent_bind_plan_entry &entry,
                                             in_addr_t bound_ip, uint16_t bound_port,
                                             uint16_t &wire_port) const
 {
     // An omitted TPROXY target IP selects only the wildcard listener. A concrete target
-    // can reach a wildcard socket unless the manual file requires an exact bind key.
-    if (listener.m_target_ip != bound_ip && (m_manual || bound_ip != INADDR_ANY)) {
+    // can reach either a wildcard socket or a socket bound to that address.
+    if (listener.m_target_ip != bound_ip && bound_ip != INADDR_ANY) {
         return false;
     }
     if (listener.m_target_port) {

@@ -3570,15 +3570,50 @@ int sockinfo_tcp::prepareListen()
         setPassthrough();
         m_sock_state = TCP_SOCK_ACCEPT_READY;
     } else {
-
-        // if (target_family == USE_XLIO || target_family == USE_ULP || arget_family ==
-        // USE_DEFAULT)
+        // Envoy can defer rule installation to a worker after listen has returned. Complete
+        // discovery here so the caller receives a scan error before either TCP stack listens.
+        if (m_family == AF_INET && supports_tcp_registration(m_bound.get_sa_family()) &&
+            refresh_ip_transparent() && m_so_bindtodevice_ip.is_anyaddr() &&
+            l4_rx_device_selection::prepare() < 0) {
+            return -1;
+        }
         setPassthrough(false);
         m_sock_state = TCP_SOCK_LISTEN_READY;
     }
 
     return isPassthrough() ? 1 : 0;
 }
+
+#if defined(DEFINED_ENVOY)
+int sockinfo_tcp::prepare_duplicated_listen(int fd)
+{
+    // Envoy may call listen first on a duplicate which has no XLIO socket object yet. Read
+    // this fd directly: the original fd could already belong to an unrelated socket.
+    sockaddr_in bound = {};
+    socklen_t length = sizeof(bound);
+    if (SYSCALL(getsockname, fd, reinterpret_cast<sockaddr *>(&bound), &length) < 0 ||
+        !supports_tcp_registration(bound.sin_family)) {
+        return 0;
+    }
+    int value = 0;
+    length = sizeof(value);
+    if (SYSCALL(getsockopt, fd, SOL_SOCKET, SO_PROTOCOL, &value, &length) < 0 ||
+        value != IPPROTO_TCP ||
+        SYSCALL(getsockopt, fd, IPPROTO_IP, IP_TRANSPARENT, &value, &length) < 0 || !value) {
+        return 0;
+    }
+    char device[IFNAMSIZ] = {};
+    length = sizeof(device);
+    if (SYSCALL(getsockopt, fd, SOL_SOCKET, SO_BINDTODEVICE, device, &length) < 0 || device[0] ||
+        (bound.sin_addr.s_addr &&
+         !g_p_net_device_table_mgr->get_net_device_val(ip_addr(bound.sin_addr))) ||
+        __xlio_match_tcp_server(TRANS_XLIO, safe_mce_sys().app_id,
+                                reinterpret_cast<sockaddr *>(&bound), sizeof(bound)) == TRANS_OS) {
+        return 0;
+    }
+    return l4_rx_device_selection::prepare();
+}
+#endif
 
 bool sockinfo_tcp::refresh_ip_transparent()
 {
@@ -3597,15 +3632,21 @@ bool sockinfo_tcp::refresh_ip_transparent()
     return is_ip_transparent();
 }
 
+bool sockinfo_tcp::supports_tcp_registration(sa_family_t family)
+{
+#if defined(DEFINED_NGINX)
+    if (safe_mce_sys().app.type == APP_NGINX) {
+        return false;
+    }
+#endif
+    return safe_mce_sys().tcp_transparent_enable && family == AF_INET &&
+        !safe_mce_sys().tcp_2t_rules && !safe_mce_sys().worker_threads;
+}
+
 bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
 {
-    bool is_nginx = false;
-#if defined(DEFINED_NGINX)
-    is_nginx = safe_mce_sys().app.type == APP_NGINX;
-#endif
-    if ((!ip_transparent && m_ring_alloc_logic_rx.is_logic_support_migration()) ||
-        !safe_mce_sys().tcp_transparent_enable || m_bound.get_sa_family() != AF_INET ||
-        safe_mce_sys().tcp_2t_rules || safe_mce_sys().worker_threads || is_nginx) {
+    if (!supports_tcp_registration(m_bound.get_sa_family()) ||
+        (!ip_transparent && m_ring_alloc_logic_rx.is_logic_support_migration())) {
         return attach_as_uc_receiver(ROLE_TCP_SERVER);
     }
 
@@ -3643,8 +3684,7 @@ bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
             const bool ordinary = eligible &&
                 (bound_device ? local == m_so_bindtodevice_ip
                               : (!bound_ip || local == m_bound.get_ip_addr()));
-            const bool extra = eligible && !devices.count(name) &&
-                targets_for_bind.includes(name, m_bound.get_in_port());
+            const bool extra = eligible && !devices.count(name) && targets_for_bind.includes(name);
             if (!ordinary && !extra) {
                 continue;
             }
@@ -3921,9 +3961,7 @@ int sockinfo_tcp::install_listen_rules(int orig_backlog)
         start_sockinfo_tcp_listen_objects();
         success = wait_for_listen_rss_children_ready();
     } else {
-        success =
-            attach_tcp_listen_rules(m_family == AF_INET && safe_mce_sys().tcp_transparent_enable &&
-                                    refresh_ip_transparent());
+        success = attach_tcp_listen_rules(m_family == AF_INET && is_ip_transparent());
     }
 
     if (m_state != SOCKINFO_OPENED) {

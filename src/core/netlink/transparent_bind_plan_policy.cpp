@@ -44,8 +44,8 @@ struct region {
     // Exact ingress interface for this path. An empty name covers all interfaces except the
     // names in excluded_ifaces.
     std::string m_iface;
-    // Interface names removed from the wildcard interface region by earlier tests. DROP
-    // restrictions preserve these exclusions when the compiler finishes the path.
+    // Interface names removed from a wildcard region by earlier conditions. The evaluator
+    // uses these exclusions when it follows later rules and compares possible hook orders.
     std::vector<std::string> m_excluded_ifaces;
 };
 
@@ -251,28 +251,6 @@ bool intersect(region &a, const region &b)
     return true;
 }
 
-void add_drop(transparent_bind_plan &plan, const transparent_bind_plan_drop &drop)
-{
-    // A broad bind fallback spans every source/destination address. A single
-    // dropped address therefore disqualifies the whole interface/port interval.
-    if (plan.m_status != transparent_bind_plan_status::complete ||
-        std::any_of(plan.m_drops.begin(), plan.m_drops.end(),
-                    [&](const transparent_bind_plan_drop &other) {
-                        return other.m_ifname == drop.m_ifname &&
-                            other.m_excluded_interfaces == drop.m_excluded_interfaces &&
-                            other.m_first_port <= drop.m_first_port &&
-                            other.m_last_port >= drop.m_last_port;
-                    })) {
-        return;
-    }
-    if (plan.m_drops.size() == max_output) {
-        plan.m_status = transparent_bind_plan_status::unsupported;
-        plan.m_diagnostic += "firewall DROP scopes exceed the bind fallback limit\n";
-        return;
-    }
-    plan.m_drops.push_back(drop);
-}
-
 // Each terminal region is disjoint. A broad rule may replace its port fragments
 // only when higher-priority fixed redirects account for every missing wire port
 // on exactly the same address and interface scope. A drop, undecidable path,
@@ -351,7 +329,7 @@ class evaluator {
     std::vector<terminal_match> m_terminal;
     // True if prerouting hooks share a priority. Only these snapshots need to compare orders.
     bool m_compare_orders = false;
-    // Accumulates DROP restrictions and diagnostics from every order. The evaluator adds
+    // Accumulates diagnostics from every order. The evaluator adds
     // the agreed capture entries after it compares the final regions.
     transparent_bind_plan m_result;
     // Number of evaluation steps charged to this hook order. The evaluator stops expanding
@@ -378,7 +356,9 @@ class evaluator {
     void record(region &scope, const rule *owner)
     {
         if (owner || m_compare_orders) {
-            require(m_terminal.size() < max_rules, "too many terminal prerouting regions");
+            if (m_terminal.size() == max_rules) {
+                throw std::length_error("too many terminal prerouting regions");
+            }
             if (m_compare_orders) {
                 std::sort(scope.m_excluded_ifaces.begin(), scope.m_excluded_ifaces.end());
             }
@@ -482,14 +462,6 @@ class evaluator {
             }
         }
     }
-    void drop(region &r)
-    {
-        add_drop(m_result,
-                 {r.m_iface.empty() ? "*" : r.m_iface, r.m_excluded_ifaces,
-                  static_cast<uint16_t>(r.m_ports.m_lo), static_cast<uint16_t>(r.m_ports.m_hi)});
-        record(r, nullptr);
-    }
-
     void route(cursor &at, const rule &r)
     {
         if (r.m_unknown || r.m_verdict == action::unsupported) {
@@ -508,7 +480,7 @@ class evaluator {
             at.m_stack.clear();
             break;
         case action::drop:
-            drop(at.m_scope);
+            record(at.m_scope, nullptr);
             return;
         case action::jump: {
             auto body = m_all.find(r.m_jump);
@@ -524,7 +496,7 @@ class evaluator {
         }
         case action::ret:
             if (at.m_stack.size() == 1 && at.m_stack.back().m_body->m_drop) {
-                drop(at.m_scope);
+                record(at.m_scope, nullptr);
                 return;
             }
             at.m_stack.pop_back();
@@ -547,7 +519,7 @@ class evaluator {
         auto &f = at.m_stack.back();
         if (f.m_pc >= f.m_body->m_rules.size()) {
             if (f.m_body->m_base && f.m_body->m_drop) {
-                drop(at.m_scope);
+                record(at.m_scope, nullptr);
                 return;
             }
             at.m_stack.pop_back();
@@ -570,7 +542,8 @@ class evaluator {
                 break;
             }
             if (hit.size() + miss.size() > max_output) {
-                throw read_error("rule predicate expansion exceeds scanner limits", E2BIG);
+                throw std::length_error(r.m_location +
+                                        ": rule predicate expansion exceeds scanner limits");
             }
         }
         for (auto &region : miss) {
@@ -668,10 +641,14 @@ private:
 } //namespace
 transparent_bind_plan compile(const chains &tables)
 {
-    auto result = evaluator(tables).run();
-    if (result.m_listeners.empty()) {
-        result.m_drops.clear();
+    try {
+        return evaluator(tables).run();
+    } catch (const std::length_error &error) {
+        // The table read succeeded. Stop this evaluation without publishing partial matches.
+        transparent_bind_plan plan;
+        plan.m_status = transparent_bind_plan_status::unsupported;
+        plan.m_diagnostic = error.what();
+        return plan;
     }
-    return result;
 }
 } //namespace transparent_bind_plan_discovery

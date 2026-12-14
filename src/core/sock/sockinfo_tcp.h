@@ -185,6 +185,9 @@ public:
     bool isPassthrough() override { return m_sock_offload == TCP_SOCK_PASSTHROUGH; }
 
     int prepareListen() override;
+#if defined(DEFINED_ENVOY)
+    static int prepare_duplicated_listen(int fd);
+#endif
     int shutdown(int __how) override;
 
     // Not always we can close immediately TCP socket: we can do that only after the TCP connection
@@ -474,6 +477,7 @@ private:
     bool poll_and_progress_rx();
     bool check_last_rx_poll_progress(unsigned int prev_sndbuf, bool all_drained);
     bool refresh_ip_transparent();
+    static bool supports_tcp_registration(sa_family_t family);
     bool attach_tcp_listen_rules(bool ip_transparent);
     bool attach_tcp_pending(const tcp_syn_admission &admission);
     bool promote_tcp_child(bool &found);

@@ -160,10 +160,19 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
             auto read = [&](const char *backend, const auto &operation) {
                 try {
                     operation();
+                } catch (const std::domain_error &e) {
+                    // The backend was readable, but this policy cannot be represented safely.
+                    if (!result.m_scan_error) {
+                        result.m_status = transparent_bind_plan_status::unsupported;
+                    }
+                    result.m_diagnostic += std::string(backend) + ": " + e.what() + "\n";
                 } catch (const transparent_bind_plan_discovery::read_error &e) {
                     if (e.m_code == EACCES || e.m_code == EPERM) {
                         result.m_diagnostic += std::string(backend) + ": ";
                         throw;
+                    }
+                    if (!result.m_scan_error || result.m_scan_error == EAGAIN) {
+                        result.m_scan_error = e.m_code;
                     }
                     retry |= e.m_code == EAGAIN;
                     result.m_status = transparent_bind_plan_status::failed;
@@ -193,7 +202,7 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
                     }
                 });
             }
-            if (retry) {
+            if (retry && (!result.m_scan_error || result.m_scan_error == EAGAIN)) {
                 continue;
             }
             if (result.m_status == transparent_bind_plan_status::complete) {
@@ -206,8 +215,12 @@ transparent_bind_plan discover_transparent_bind_plan(kernel_table_api &api)
         result.m_status = (e.m_code == EPERM || e.m_code == EACCES)
             ? transparent_bind_plan_status::denied
             : transparent_bind_plan_status::failed;
+        result.m_scan_error = e.m_code;
         result.m_diagnostic += e.what();
+    } catch (const std::bad_alloc &) {
+        throw; // The cache records an allocation failure from either scanning or validation.
     } catch (const std::exception &e) {
+        result.m_scan_error = EIO;
         result.m_status = transparent_bind_plan_status::failed;
         result.m_listeners.clear();
         result.m_diagnostic = e.what();

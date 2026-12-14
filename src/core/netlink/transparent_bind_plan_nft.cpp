@@ -486,7 +486,7 @@ void snapshot(nft_socket &sock, chains &out)
         require(policy == NF_ACCEPT || policy == NF_DROP, "invalid nftables base policy");
         c.m_drop = policy == NF_DROP;
         if (hook.has(NFTA_HOOK_DEV)) {
-            throw read_error("device-bound prerouting chain", EOPNOTSUPP);
+            throw std::domain_error("device-bound prerouting chain");
         }
     });
     size_t count = 0;

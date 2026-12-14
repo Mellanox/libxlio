@@ -22,14 +22,14 @@ enum l4_shared_rule_priority : uint16_t {
 // socket which devices it needs to install the additional rules for its bound endpoint.
 class l4_rx_device_selection {
 public:
+    // Resolve the process-wide discovery result before the public listen call succeeds.
+    // On failure, return -1 and set errno to the error from the scanner.
+    static int prepare();
     void select(const sock_addr &bound);
     static void report_failure(int fd, bool unsupported_ring = false);
-    bool includes(const std::string &device, in_port_t bound_port) const;
+    bool includes(const std::string &device) const;
     bool covered_by(const std::set<std::string> &devices) const;
-    bool has_additional_rules() const
-    {
-        return m_any_device || !m_required.empty() || m_bind_fallback;
-    }
+    bool has_additional_rules() const { return m_any_device || !m_required.empty(); }
 
 private:
     // Names of devices required by entries for this bound endpoint. The socket checks
@@ -37,9 +37,6 @@ private:
     std::set<std::string> m_required;
     // A wildcard interface selects every eligible device. At least one must be available.
     bool m_any_device = false;
-    // Automatic discovery permits a bound-port rule when no entry selects this wildcard
-    // listener. Each device still needs a separate check for a conflicting redirect or DROP.
-    bool m_bind_fallback = false;
 };
 
 // Source network is in network order. Source-port masks and values are in host order.
