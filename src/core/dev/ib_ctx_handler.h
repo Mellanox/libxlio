@@ -98,9 +98,9 @@ private:
     pacing_caps_t m_pacing_caps;
     size_t m_on_device_memory;
     uint32_t m_max_sq_wqebbs = 0U;
+    ro_decision m_relaxed_ordering_verdict = ro_decision::NOT_REQUESTED;
     // Set when the device accepts relaxed ordering memory keys only.
     bool m_relaxed_ordering_only = false;
-    ro_decision m_relaxed_ordering_verdict = ro_decision::NOT_REQUESTED;
     std::atomic<bool> m_relaxed_ordering_reported {false};
     bool m_removed;
     lock_spin m_lock_umr;
