@@ -447,6 +447,7 @@ EOF
     sed 's/0x  ,//g; s/, $/,/' >> "${CONFIG_SCHEMA_HEADER}"
     
     cat >> "${CONFIG_SCHEMA_HEADER}" << EOF
+    0x00 /* json_tokener_parse() requires a null-terminated string. */
 };
 unsigned int config_descriptor_providers_xlio_config_schema_json_len = $(wc -c < "${CONFIG_SCHEMA_JSON}");
 EOF
