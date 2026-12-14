@@ -378,17 +378,10 @@ void ib_ctx_handler::check_capabilities()
 
 void ib_ctx_handler::report_relaxed_ordering_verdict_once()
 {
-    if (m_relaxed_ordering_verdict != ro_decision::RO_WRITE_CAP_NOT_REPORTED &&
-        m_relaxed_ordering_verdict != ro_decision::RO_REQUIRED_BY_DEVICE) {
-        return;
+    if (m_relaxed_ordering_verdict == ro_decision::RO_REQUIRED_BY_DEVICE &&
+        !m_relaxed_ordering_reported.exchange(true)) {
+        log_relaxed_ordering_verdict(VLOG_WARNING, m_relaxed_ordering_verdict, get_ibname());
     }
-    if (m_relaxed_ordering_reported.exchange(true)) {
-        return;
-    }
-    const vlog_levels_t log_level =
-        (m_relaxed_ordering_verdict == ro_decision::RO_REQUIRED_BY_DEVICE) ? VLOG_WARNING
-                                                                           : VLOG_INFO;
-    log_relaxed_ordering_verdict(log_level, m_relaxed_ordering_verdict, get_ibname());
 }
 
 void ib_ctx_handler::set_ctx_time_converter_status(ts_conversion_mode_t conversion_mode)
