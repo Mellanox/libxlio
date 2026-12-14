@@ -5,12 +5,14 @@
  */
 #include "transparent_bind_plan_cache.h"
 #include "core/config/json_object_handle.h"
+#include "core/util/vtypes.h"
 
 #include <algorithm>
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <limits.h>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -168,14 +170,13 @@ json_object *append_json(json_object *parent, const char *key, json_object *valu
 std::string ipv4_text(in_addr_t address)
 {
     char text[INET_ADDRSTRLEN];
-    return inet_ntop(AF_INET, &address, text, sizeof(text));
+    std::snprintf(text, sizeof(text), "%d.%d.%d.%d", NIPQUAD(address));
+    return text;
 }
 
 std::string endpoint(in_addr_t ip, uint16_t port)
 {
-    char text[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &ip, text, sizeof(text));
-    return std::string(text) + ":" + (port ? std::to_string(port) : "preserve-wire-port");
+    return ipv4_text(ip) + ":" + (port ? std::to_string(port) : "preserve-wire-port");
 }
 
 } //namespace
