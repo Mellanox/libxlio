@@ -83,17 +83,14 @@ libxlio_la_SOURCES := \
 	dev/tcp_rx_steering.cpp \
 	dev/tcp_rx_steering.h \
 	dev/tcp_rx_log.h \
-	dev/tcp_gro_stream.cpp \
-	dev/tcp_gro_stream.h \
-	dev/rfs_tcp_child_gro.cpp \
-	dev/rfs_tcp_child_gro.h \
-	dev/rfs_tcp_child.cpp \
-	dev/rfs_tcp_child.h \
+	dev/rfs_tcp_conn_gro.cpp \
+	dev/rfs_tcp_conn_gro.h \
+	dev/rfs_tcp_conn.cpp \
+	dev/rfs_tcp_conn.h \
 	dev/rfs_tcp_shared.cpp \
 	dev/rfs_tcp_shared.h \
 	dev/rfs.cpp \
 	dev/rfs_uc.cpp \
-	dev/rfs_uc_tcp_gro.cpp \
 	dev/rfs_mc.cpp \
 	dev/rfs_rule.cpp \
 	dev/time_converter.cpp \
@@ -255,7 +252,6 @@ libxlio_la_SOURCES := \
 	dev/rfs.h \
 	dev/rfs_mc.h \
 	dev/rfs_uc.h \
-	dev/rfs_uc_tcp_gro.h \
 	dev/rfs_rule.h \
 	dev/src_addr_selector.h \
 	dev/ring.h \

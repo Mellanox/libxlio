@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
-#include "rfs_tcp_child.h"
+#include "rfs_tcp_conn.h"
 #include "tcp_rx_log.h"
 #include "core/sock/sockinfo_tcp.h"
 
-rfs_tcp_child::rfs_tcp_child(flow_tuple &flow, shared_match &match,
-                             const tcp_syn_admission &admission, sockinfo_tcp *child)
+rfs_tcp_conn::rfs_tcp_conn(flow_tuple &flow, shared_match &match,
+                           const tcp_syn_admission &admission, sockinfo_tcp *child)
     : rfs_uc(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
     , m_additional(admission.additional)
     , owner(child)
@@ -31,7 +31,13 @@ rfs_tcp_child::rfs_tcp_child(flow_tuple &flow, shared_match &match,
     ++m_shared_match->m_rule.counter;
 }
 
-void rfs_tcp_child::log_exact(const char *action) const
+rfs_tcp_conn *rfs_tcp_conn::registered_child(rfs *flow)
+{
+    auto *connection = dynamic_cast<rfs_tcp_conn *>(flow);
+    return connection && connection->owner ? connection : nullptr;
+}
+
+void rfs_tcp_conn::log_exact(const char *action) const
 {
     if (m_additional) {
         vlog_printf(VLOG_DEBUG,
@@ -45,23 +51,23 @@ void rfs_tcp_child::log_exact(const char *action) const
     }
 }
 
-void rfs_tcp_child::retire()
+void rfs_tcp_conn::retire()
 {
-    if (owner->get_rfs_ptr() == this) {
+    if (owner && owner->get_rfs_ptr() == this) {
         owner->set_rfs_ptr(nullptr);
     }
     release_gro();
     release_dispatch();
 }
 
-void rfs_tcp_child::release_dispatch()
+void rfs_tcp_conn::release_dispatch()
 {
     if (!--m_dispatch_refs) {
         delete this;
     }
 }
 
-rfs_tcp_child::~rfs_tcp_child()
+rfs_tcp_conn::~rfs_tcp_conn()
 {
     if (m_rfs_flow) {
         log_exact("release");
@@ -71,7 +77,7 @@ rfs_tcp_child::~rfs_tcp_child()
     }
 }
 
-bool rfs_tcp_child::promote()
+bool rfs_tcp_conn::promote()
 {
     if (!m_pending_listener) {
         return true;
@@ -109,21 +115,21 @@ bool rfs_tcp_child::promote()
     return true;
 }
 
-bool rfs_tcp_child::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
+bool rfs_tcp_conn::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
 {
     // TIME_WAIT reuse passes the original listener to lwIP. A withdrawn registration
     // no longer holds that listener on this ring.
-    if (unlikely(packet->rx.tcp.p_tcp_h->syn) && !m_pending_listener &&
+    if (unlikely(packet->rx.tcp.p_tcp_h->syn) && owner && !m_pending_listener &&
         !m_p_ring->has_tcp_registration(m_registration_id)) {
         return false;
     }
-    if (!m_pending_listener && m_additional && packet->rx.sz_payload) {
+    if (m_additional && owner && !m_pending_listener && packet->rx.sz_payload) {
         vlog_printf(VLOG_DEBUG, "capture-rx client=%s original=%s fd=%d bytes=%zu\n",
                     tcp_rx_log::peer(m_flow_tuple).c_str(),
                     tcp_rx_log::service(m_flow_tuple).c_str(), owner->get_fd(),
                     static_cast<size_t>(packet->rx.sz_payload));
     }
-    ++m_dispatch_refs;
+    retain_dispatch();
     bool keep;
     if (!m_pending_listener) {
         keep = dispatch_established(packet, ready);
@@ -136,8 +142,7 @@ bool rfs_tcp_child::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
     return keep;
 }
 
-bool rfs_tcp_child::dispatch_established(mem_buf_desc_t *packet, void *ready)
+bool rfs_tcp_conn::dispatch_established(mem_buf_desc_t *packet, void *ready)
 {
-    packet->reset_ref_count();
-    return owner->rx_input_cb(packet, ready);
+    return rfs_uc::rx_dispatch_packet(packet, ready);
 }

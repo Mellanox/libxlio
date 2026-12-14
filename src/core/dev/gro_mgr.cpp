@@ -5,7 +5,7 @@
  */
 
 #include "dev/gro_mgr.h"
-#include "dev/tcp_gro_stream.h"
+#include "dev/rfs_tcp_conn_gro.h"
 #include "utils/bullseye.h"
 #include "vlogger/vlogger.h"
 
@@ -16,9 +16,9 @@ gro_mgr::gro_mgr(uint32_t flow_max, uint32_t buf_max)
     , m_n_buf_max(buf_max)
     , m_n_flow_count(0)
 {
-    m_streams = new tcp_gro_stream *[flow_max];
+    m_p_rfs_arr = new rfs_tcp_conn_gro *[flow_max];
     BULLSEYE_EXCLUDE_BLOCK_START
-    if (!m_streams) {
+    if (!m_p_rfs_arr) {
         __log_panic("could not allocate memory");
     }
     BULLSEYE_EXCLUDE_BLOCK_END
@@ -26,16 +26,16 @@ gro_mgr::gro_mgr(uint32_t flow_max, uint32_t buf_max)
 
 gro_mgr::~gro_mgr()
 {
-    delete[] m_streams;
+    delete[] m_p_rfs_arr;
 }
 
-bool gro_mgr::reserve_stream(tcp_gro_stream *stream)
+bool gro_mgr::reserve_stream(rfs_tcp_conn_gro *rfs_tcp_conn_gro)
 {
     if (is_stream_max()) {
         return false;
     }
 
-    m_streams[m_n_flow_count] = stream;
+    m_p_rfs_arr[m_n_flow_count] = rfs_tcp_conn_gro;
     m_n_flow_count++;
     return true;
 }
@@ -45,12 +45,12 @@ bool gro_mgr::is_stream_max()
     return (m_n_flow_count >= m_n_flow_max);
 }
 
-void gro_mgr::remove_stream(tcp_gro_stream *stream)
+void gro_mgr::remove_stream(rfs_tcp_conn_gro *rfs_tcp_conn_gro)
 {
     for (uint32_t i = 0; i < m_n_flow_count; ++i) {
-        if (m_streams[i] == stream) {
-            m_streams[i] = nullptr;
-            stream->flush(nullptr);
+        if (m_p_rfs_arr[i] == rfs_tcp_conn_gro) {
+            m_p_rfs_arr[i] = nullptr;
+            rfs_tcp_conn_gro->flush(nullptr);
             return;
         }
     }
@@ -59,10 +59,10 @@ void gro_mgr::remove_stream(tcp_gro_stream *stream)
 void gro_mgr::flush_all(void *pv_fd_ready_array)
 {
     for (uint32_t i = 0; i < m_n_flow_count; i++) {
-        auto *stream = m_streams[i];
-        m_streams[i] = nullptr;
-        if (stream) {
-            stream->flush(pv_fd_ready_array);
+        auto *rfs_tcp_conn_gro = m_p_rfs_arr[i];
+        m_p_rfs_arr[i] = nullptr;
+        if (rfs_tcp_conn_gro) {
+            rfs_tcp_conn_gro->flush(pv_fd_ready_array);
         }
     }
     m_n_flow_count = 0;

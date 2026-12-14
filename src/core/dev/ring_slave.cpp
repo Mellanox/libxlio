@@ -9,8 +9,7 @@
 #include "ring_slave.h"
 #include "proto/ip_frag.h"
 #include "dev/rfs_mc.h"
-#include "dev/rfs_uc_tcp_gro.h"
-#include "dev/rfs_tcp_child.h"
+#include "dev/rfs_tcp_conn_gro.h"
 #include "dev/rfs_tcp_shared.h"
 #include "sock/fd_collection.h"
 #include "sock/sockinfo_tcp.h"
@@ -282,7 +281,7 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
         auto itr = m_flow_tcp_map.find(rfs_key);
         if (itr != m_flow_tcp_map.end() &&
             (dynamic_cast<rfs_tcp_shared *>(itr->second) ||
-             dynamic_cast<rfs_tcp_child *>(itr->second))) {
+             rfs_tcp_conn::registered_child(itr->second))) {
             // Managed entries own their sinks and reference counts through registrations.
             // A legacy attachment may never append a second, untracked base-class sink.
             return false;
@@ -329,7 +328,7 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
                 }
 
                 if (safe_mce_sys().gro_streams_max) {
-                    p_tmp_rfs = new (std::nothrow) rfs_uc_tcp_gro(
+                    p_tmp_rfs = new (std::nothrow) rfs_tcp_conn_gro(
                         &flow_spec_5t, &m_ring, dst_port_filter, flow_tag_id, steering_index);
                 } else {
                     p_tmp_rfs = new (std::nothrow) rfs_uc(&flow_spec_5t, &m_ring, dst_port_filter,
@@ -515,7 +514,11 @@ bool steering_handler<KEY4T, KEY2T, HDR>::detach_flow(flow_tuple &flow_spec_5t, 
             BULLSEYE_EXCLUDE_BLOCK_START
             m_flow_tcp_map.erase(itr);
             BULLSEYE_EXCLUDE_BLOCK_END
-            delete p_rfs;
+            if (auto *connection = dynamic_cast<rfs_tcp_conn *>(p_rfs)) {
+                connection->retire();
+            } else {
+                delete p_rfs;
+            }
         }
         BULLSEYE_EXCLUDE_BLOCK_START
     } else {
@@ -537,7 +540,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                                   flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto it = map.find(key);
         if (it != map.end()) {
-            if (auto *child = dynamic_cast<rfs_tcp_child *>(it->second)) {
+            if (auto *child = rfs_tcp_conn::registered_child(it->second)) {
                 if (child->owner != sink) {
                     return false;
                 }
