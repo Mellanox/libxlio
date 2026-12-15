@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 #include "tcp_rx_steering.h"
+#include "rfs_tcp_conn_gro.h"
 #include "rfs_tcp_shared.h"
 #include "tcp_rx_log.h"
 #include "core/proto/transparent_bind_plan.h"
@@ -326,4 +327,56 @@ bool ring_slave::dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready)
 bool ring_slave::has_tcp_registration(uint64_t registration) const
 {
     return m_active_registration_ids.count(registration) != 0;
+}
+
+bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
+                                    const tcp_syn_admission &admission)
+{
+    std::lock_guard<decltype(m_lock_ring_rx)> guard(m_lock_ring_rx);
+    auto &map = m_steering_ipv4.m_flow_tcp_map;
+    flow_spec_4t_key_ipv4 exact(flow.get_dst_ip(), flow.get_src_ip(), flow.get_dst_port(),
+                                flow.get_src_port());
+    if (map.count(exact)) {
+        admission.log_pending_attach_failure(flow, child->get_fd(), "exact-flow-exists");
+        return false;
+    }
+    if (!has_tcp_registration(admission.m_registration)) {
+        admission.log_pending_attach_failure(flow, child->get_fd(),
+                                             "listener-registration-missing");
+        return false;
+    }
+    auto &match = m_tcp_dst_port_attach_map.at(admission.m_scope).at(admission.m_destination);
+    const char *allocation_failure = "child-dispatch-allocation";
+    try {
+        std::unique_ptr<rfs_tcp_conn_gro> child_rfs(
+            new rfs_tcp_conn_gro(flow, match, admission, child));
+        vlog_printf(VLOG_DEBUG, "tcp-filter-acquire rule=%p priority=%u references=%d\n",
+                    match.m_rule.rfs_rule_holder, admission.m_scope.m_priority,
+                    match.m_rule.counter);
+        // A failed insertion destroys child_rfs, balancing the same hardware reference.
+        allocation_failure = "ring-flow-map-allocation";
+        auto inserted = map.emplace(exact, nullptr);
+        if (!inserted.second) {
+            admission.log_pending_attach_failure(flow, child->get_fd(), "exact-flow-exists");
+            return false;
+        }
+        inserted.first->second = child_rfs.release();
+    } catch (const std::bad_alloc &) {
+        admission.log_pending_attach_failure(flow, child->get_fd(), allocation_failure);
+        return false;
+    }
+    if (admission.m_additional) {
+        g_tuning_report_counters.m_transparent_admissions.fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
+}
+
+bool ring_slave::promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child)
+{
+    std::lock_guard<decltype(m_lock_ring_rx)> guard(m_lock_ring_rx);
+    auto &map = m_steering_ipv4.m_flow_tcp_map;
+    auto it = map.find(flow_spec_4t_key_ipv4(flow.get_dst_ip(), flow.get_src_ip(),
+                                             flow.get_dst_port(), flow.get_src_port()));
+    auto *r = it != map.end() ? dynamic_cast<rfs_tcp_conn_gro *>(it->second) : nullptr;
+    return r && r->m_owner == child && r->promote();
 }

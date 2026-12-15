@@ -82,6 +82,8 @@ libxlio_la_SOURCES := \
 	dev/tcp_rx_steering.cpp \
 	dev/tcp_rx_steering.h \
 	dev/tcp_rx_log.h \
+	dev/rfs_tcp_conn_gro.cpp \
+	dev/rfs_tcp_conn_gro.h \
 	dev/rfs_uc_tcp_gro.cpp \
 	dev/rfs_uc_tcp_gro.h \
 	dev/rfs_tcp_shared.cpp \

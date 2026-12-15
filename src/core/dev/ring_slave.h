@@ -316,6 +316,14 @@ public:
     // then at the all-port key. Return the receive callback result when a registration matches.
     bool dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready);
 
+    // Publish the pending child under its exact wire tuple and hold the rule that admitted
+    // its SYN. Fail if the registration was withdrawn or the tuple already has an owner.
+    bool attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
+                            const tcp_syn_admission &admission);
+
+    // Find the pending child by its exact wire tuple and verify that this socket owns it.
+    // Return true when the flow can deliver established packets to the child.
+    bool promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
 
     // Check that the original listener registration is still installed on this ring.
     // Callers hold the receive lock from this check through the admission decision.
