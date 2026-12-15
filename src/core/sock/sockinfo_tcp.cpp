@@ -9,6 +9,7 @@
 #include <mutex>
 #include <new>
 #include <numeric>
+#include <set>
 #include <stdio.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -999,10 +1000,9 @@ bool sockinfo_tcp::prepare_to_close(bool process_shutdown /* = false */)
 
     lock_tcp_con();
 
+    m_state = SOCKINFO_CLOSING;
     bool do_abort = safe_mce_sys().tcp_abort_on_close || m_n_rx_pkt_ready_list_count;
     bool is_listen_socket = is_server() || get_tcp_state(&m_pcb) == LISTEN;
-
-    m_state = SOCKINFO_CLOSING;
 
     /*
      * consider process_shutdown:
@@ -2253,6 +2253,9 @@ err_t sockinfo_tcp::rx_lwip_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, e
         return err;
     }
 
+    vlog_printf(VLOG_DEBUG, "xlio tcp-rx local=%s peer=%s fd=%d bytes=%u\n",
+                conn->m_bound.to_str_ip_port(true).c_str(),
+                conn->m_connected.to_str_ip_port(true).c_str(), conn->m_fd, p->tot_len);
     conn->rx_lwip_process_chained_pbufs(p);
     conn->save_packet_info_in_ready_list(p);
 
@@ -3501,6 +3504,7 @@ int sockinfo_tcp::bind(const sockaddr *__addr, socklen_t __addrlen)
 
 int sockinfo_tcp::prepareListen()
 {
+    std::lock_guard<decltype(m_tcp_con_lock)> lock(m_tcp_con_lock);
     transport_t target_family;
     sock_addr addr;
     socklen_t addr_len;
@@ -3515,16 +3519,8 @@ int sockinfo_tcp::prepareListen()
         return -1;
     }
 
-#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
-    if (g_p_app->type != APP_NONE) {
-        if (m_sock_state == TCP_SOCK_LISTEN_READY) {
-            return 0; // prepareListen() had been called before...
-        }
-    }
-#endif
-
-    if (is_server()) {
-        return 0; // listen had been called before...
+    if (m_sock_state == TCP_SOCK_LISTEN_READY || is_server()) {
+        return 0;
     }
 
     addr.set_sa_family(m_family);
@@ -3544,7 +3540,6 @@ int sockinfo_tcp::prepareListen()
     getsockname(addr.get_p_sa(), &addr_len);
     validate_and_convert_mapped_ipv4(addr);
 
-    lock_tcp_con();
     target_family =
         __xlio_match_tcp_server(TRANS_XLIO, safe_mce_sys().app_id, addr.get_p_sa(), addr_len);
     si_tcp_logdbg("TRANSPORT: %s, sock state = %d", __xlio_get_transport_str(target_family),
@@ -3554,16 +3549,50 @@ int sockinfo_tcp::prepareListen()
         setPassthrough();
         m_sock_state = TCP_SOCK_ACCEPT_READY;
     } else {
-
-        // if (target_family == USE_XLIO || target_family == USE_ULP || arget_family ==
-        // USE_DEFAULT)
+        // Envoy can defer rule installation to a worker after listen has returned. Complete
+        // discovery here so the caller receives a scan error before either TCP stack listens.
+        if (m_family == AF_INET && supports_tcp_registration(m_bound.get_sa_family()) &&
+            refresh_ip_transparent() && m_so_bindtodevice_ip.is_anyaddr() &&
+            l4_rx_device_selection::prepare() < 0) {
+            return -1;
+        }
         setPassthrough(false);
         m_sock_state = TCP_SOCK_LISTEN_READY;
     }
 
-    unlock_tcp_con();
     return isPassthrough() ? 1 : 0;
 }
+
+#if defined(DEFINED_ENVOY)
+int sockinfo_tcp::prepare_duplicated_listen(int fd)
+{
+    // Envoy may call listen first on a duplicate which has no XLIO socket object yet. Read
+    // this fd directly: the original fd could already belong to an unrelated socket.
+    sockaddr_in bound = {};
+    socklen_t length = sizeof(bound);
+    if (SYSCALL(getsockname, fd, reinterpret_cast<sockaddr *>(&bound), &length) < 0 ||
+        !supports_tcp_registration(bound.sin_family)) {
+        return 0;
+    }
+    int value = 0;
+    length = sizeof(value);
+    if (SYSCALL(getsockopt, fd, SOL_SOCKET, SO_PROTOCOL, &value, &length) < 0 ||
+        value != IPPROTO_TCP ||
+        SYSCALL(getsockopt, fd, IPPROTO_IP, IP_TRANSPARENT, &value, &length) < 0 || !value) {
+        return 0;
+    }
+    char device[IFNAMSIZ] = {};
+    length = sizeof(device);
+    if (SYSCALL(getsockopt, fd, SOL_SOCKET, SO_BINDTODEVICE, device, &length) < 0 || device[0] ||
+        (bound.sin_addr.s_addr &&
+         !g_p_net_device_table_mgr->get_net_device_val(ip_addr(bound.sin_addr))) ||
+        __xlio_match_tcp_server(TRANS_XLIO, safe_mce_sys().app_id,
+                                reinterpret_cast<sockaddr *>(&bound), sizeof(bound)) == TRANS_OS) {
+        return 0;
+    }
+    return l4_rx_device_selection::prepare();
+}
+#endif
 
 bool sockinfo_tcp::refresh_ip_transparent()
 {
@@ -3580,6 +3609,168 @@ bool sockinfo_tcp::refresh_ip_transparent()
         m_ip_transparent = enabled != 0;
     }
     return m_ip_transparent;
+}
+
+bool sockinfo_tcp::supports_tcp_registration(sa_family_t family)
+{
+#if defined(DEFINED_NGINX)
+    if (safe_mce_sys().app.type == APP_NGINX) {
+        return false;
+    }
+#endif
+    return safe_mce_sys().m_tcp_transparent_enable && family == AF_INET &&
+        !safe_mce_sys().tcp_2t_rules && !safe_mce_sys().worker_threads;
+}
+
+bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
+{
+    // Use flow-based attachment when this listener cannot use registrations. Also use it
+    // for an ordinary listener whose RX ring can migrate. Migration recreates each flow
+    // on the new ring from its tuple. An eligible transparent listener uses registrations
+    // even when migration is configured. This pins the listener and its children to their
+    // respective ingress rings.
+    if (!supports_tcp_registration(m_bound.get_sa_family()) ||
+        (!ip_transparent && m_ring_alloc_logic_rx.is_logic_support_migration())) {
+        return attach_as_uc_receiver(ROLE_TCP_SERVER);
+    }
+
+    const bool bound_device = !m_so_bindtodevice_ip.is_anyaddr();
+    local_ip_list_t addresses;
+    const auto bound_ip = m_bound.get_ip_addr().get_in_addr();
+    l4_rx_device_selection targets_for_bind;
+    std::set<std::string> devices;
+    try {
+        g_p_net_device_table_mgr->get_ip_list(addresses, AF_INET);
+        if (ip_transparent && !bound_device) {
+            targets_for_bind.select(m_bound);
+        }
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+    std::map<ring_slave *, std::vector<l4_rx_interface>> targets;
+    std::vector<ip_addr> reservations;
+    bool additional_ok = true;
+    bool local_ok = true;
+    bool legacy_local = false;
+    try {
+        reservations.reserve(addresses.size());
+        for (const auto &item : addresses) {
+            const auto &local = item.get().local_addr;
+            const ip_addr address(local, AF_INET);
+            auto *dev = g_p_net_device_table_mgr->get_net_device_val(address);
+            if (!dev) {
+                continue;
+            }
+            const std::string name = dev->get_ifname();
+            sock_addr endpoint(AF_INET, &local, m_bound.get_in_port());
+            const bool eligible =
+                find_target_family(ROLE_TCP_SERVER, endpoint.get_p_sa()) == TRANS_XLIO;
+            const bool ordinary = eligible &&
+                (bound_device ? local == m_so_bindtodevice_ip
+                              : (!bound_ip || local == m_bound.get_ip_addr()));
+            if (!ordinary) {
+                continue;
+            }
+            const bool extra = !devices.count(name) && targets_for_bind.includes(name);
+            auto *resources = create_nd_resources(address);
+            if (!resources) {
+                local_ok = false;
+                additional_ok &= !extra;
+                continue;
+            }
+            reservations.push_back(address);
+            auto *slave = dynamic_cast<ring_simple *>(resources->p_ring);
+            if (!slave) {
+                legacy_local = true;
+                additional_ok &= !extra;
+                continue;
+            }
+            if (extra) {
+                devices.insert(name);
+            }
+            targets[slave].push_back({local, name, extra});
+        }
+    } catch (const std::bad_alloc &) {
+        local_ok = false;
+        additional_ok = false;
+    }
+    additional_ok &= targets_for_bind.covered_by(devices);
+
+    std::vector<flow_tuple_with_local_if> installed;
+    if (local_ok && !legacy_local) {
+        for (auto &t : targets) {
+            if (!additional_ok) {
+                for (auto &iface : t.second) {
+                    iface.m_bind_additional = false;
+                }
+            }
+            std::vector<flow_tuple_with_local_if> attached;
+            unlock_rx_q();
+            bool ok = t.first->attach_tcp_listener(this, m_bound, t.second, ip_transparent,
+                                                   local_ok, attached);
+            lock_rx_q();
+            bool can_record = true;
+            try {
+                installed.reserve(installed.size() + attached.size());
+            } catch (const std::bad_alloc &) {
+                can_record = false;
+            }
+            for (auto &flow : attached) {
+                ip_addr address(flow.get_local_if(), AF_INET);
+
+                // The temporary reservation ensures that this reference uses the same ring.
+                auto *resources = can_record ? create_nd_resources(address) : nullptr;
+                bool recorded = false;
+                if (resources && resources->p_ring == t.first) {
+                    try {
+                        recorded = m_rx_flow_map.emplace(flow, t.first).second;
+                    } catch (const std::bad_alloc &) {
+                        // Withdraw the ring registration before releasing the reservation.
+                    }
+                }
+                if (recorded) {
+                    installed.push_back(flow);
+                } else {
+                    unlock_rx_q();
+                    t.first->detach_flow(flow, this, nullptr);
+                    lock_rx_q();
+                    if (resources) {
+                        destroy_nd_resources(address);
+                    }
+                    if (!flow.get_dst_ip().is_anyaddr()) {
+                        local_ok = false;
+                    }
+                    ok = false;
+                }
+            }
+            additional_ok &= ok;
+        }
+    }
+    for (const auto &address : reservations) {
+        destroy_nd_resources(address);
+    }
+    if (legacy_local) {
+        if (targets_for_bind.has_additional_rules()) {
+            l4_rx_device_selection::report_failure(m_fd, true);
+        }
+        return attach_as_uc_receiver(ROLE_TCP_SERVER);
+    }
+    // A failed transparent-bind-plan rule withdraws every additional registration from this listen
+    // call, including registrations on earlier rings. Keep its successful local binds.
+    if (!local_ok || !additional_ok) {
+        for (auto &flow : installed) {
+            if (!local_ok || flow.get_dst_ip().is_anyaddr()) {
+                detach_receiver(flow);
+            }
+        }
+    }
+    if (!additional_ok) {
+        l4_rx_device_selection::report_failure(m_fd);
+    }
+    if (local_ok && !m_rx_flow_map.empty()) {
+        m_ring_alloc_logic_rx.pin_ingress_ring();
+    }
+    return local_ok;
 }
 
 bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
@@ -3671,7 +3862,17 @@ int sockinfo_tcp::listen(int backlog)
         }
     }
     lock_tcp_con();
+    if (m_state != SOCKINFO_OPENED) {
+        errno = EBADF;
+        unlock_tcp_con();
+        return -1;
+    }
 
+    if (isPassthrough()) {
+        const int rc = SYSCALL(listen, m_fd, orig_backlog);
+        unlock_tcp_con();
+        return rc;
+    }
     if (is_server()) {
         // if listen is called again - only update the backlog
         // TODO: check if need to drop item in existing queues
@@ -3706,29 +3907,47 @@ int sockinfo_tcp::listen(int backlog)
     tcp_clone_conn(&m_pcb, sockinfo_tcp::clone_conn_cb);
     tcp_accepted_pcb(&m_pcb, sockinfo_tcp::accepted_pcb_cb);
 
+    const int rc = install_listen_rules(orig_backlog);
+    unlock_tcp_con();
+    return rc;
+}
+
+int sockinfo_tcp::install_listen_rules(int orig_backlog)
+{
     bool success = false;
     if (should_use_threads_mode()) {
         create_listen_context();
         start_sockinfo_tcp_listen_objects();
         success = wait_for_listen_rss_children_ready();
     } else {
-        success = attach_as_uc_receiver(ROLE_TCP_SERVER);
+        success = attach_tcp_listen_rules(m_family == AF_INET && m_ip_transparent);
     }
 
+    if (m_state != SOCKINFO_OPENED) {
+        errno = EBADF;
+        return -1;
+    }
     if (!success) {
-        /* we will get here if attach_as_uc_receiver failed */
-        passthrough_unlock("Fallback the connection to os");
+        shutdown_rx();
+        setPassthrough();
         return SYSCALL(listen, m_fd, orig_backlog);
     }
 
     // Calling to orig_listen() by default to monitor connection requests for not offloaded
     // sockets
     if (SYSCALL(listen, m_fd, orig_backlog)) {
-        // NOTE: The attach_as_uc_receiver at this stage already created steering rules.
-        // Packets may arrive into the queues and the application may theoreticaly
-        // call accept() with success.
+        const int listen_errno = errno;
+        if (should_use_threads_mode()) {
+            // The RSS children own the receive rules. Close them on their workers and
+            // discard this attempt's child list before the application can retry listen().
+            g_p_fd_collection->handle_listen_socket_close_worker_threads_mode(this);
+            destroy_listen_context();
+        } else {
+            shutdown_rx();
+        }
+        m_sock_state = TCP_SOCK_LISTEN_READY;
         si_tcp_logdbg("orig_listen failed");
-        unlock_tcp_con();
+        errno = listen_errno;
         return -1;
     }
 
@@ -3744,13 +3963,12 @@ int sockinfo_tcp::listen(int backlog)
             } else {
                 si_tcp_logerr("failed to add user's fd to internal epfd errno=%d (%m)", errno);
                 destructor_helper_tcp();
-                passthrough_unlock("Fallback the connection to os");
+                setPassthrough();
                 return 0;
             }
         }
     }
 
-    unlock_tcp_con();
     return 0;
 }
 

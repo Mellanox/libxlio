@@ -1143,6 +1143,9 @@ bool steering_handler<KEY4T, KEY2T, HDR>::rx_process_buffer_no_flow_id(
 
         // If we didn't find a match for 5T, look for a match with 3T
         if (unlikely(itr == end(m_flow_tcp_map))) {
+            if (p_rx_wc_buf_desc->rx.dst.get_sa_family() == AF_INET) {
+                return m_ring.dispatch_tcp_listener(p_rx_wc_buf_desc, pv_fd_ready_array);
+            }
             auto itr3T = m_flow_tcp_map.find(KEY4T(p_rx_wc_buf_desc->rx.dst, s_sock_addrany));
             if (likely(itr3T != end(m_flow_tcp_map))) {
                 p_rfs = itr3T->second;

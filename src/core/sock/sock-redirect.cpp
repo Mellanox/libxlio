@@ -897,7 +897,17 @@ EXPORT_SYMBOL int XLIO_SYMBOL(listen)(int __fd, int backlog)
     PROFILE_FUNC
 
     srdr_logdbg_entry("fd=%d, backlog=%d", __fd, backlog);
-
+    sockinfo *p_socket_object = fd_collection_get_sockfd(__fd);
+    int prepared = p_socket_object ? p_socket_object->prepareListen() : 0;
+#if defined(DEFINED_ENVOY)
+    if (!p_socket_object && g_p_app && g_p_app->type == APP_ENVOY &&
+        g_p_app->workers.dup_parent_fd(__fd) >= 0) {
+        prepared = sockinfo_tcp::prepare_duplicated_listen(__fd);
+    }
+#endif
+    if (prepared < 0) {
+        return prepared;
+    }
 #if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
     if (g_p_app && g_p_app->type != APP_NONE) {
         /* Envoy:
@@ -938,16 +948,8 @@ EXPORT_SYMBOL int XLIO_SYMBOL(listen)(int __fd, int backlog)
     }
 #endif /* DEFINED_ENVOY */
 
-    sockinfo *p_socket_object = nullptr;
-    p_socket_object = fd_collection_get_sockfd(__fd);
-
     if (p_socket_object) {
-        // for verifying that the socket is really offloaded
-        int ret = p_socket_object->prepareListen();
-        if (ret < 0) {
-            return ret; // error
-        }
-        if (ret > 0) { // Passthrough
+        if (prepared > 0) { // Passthrough
             handle_close(__fd, false, true);
         } else {
 #if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)

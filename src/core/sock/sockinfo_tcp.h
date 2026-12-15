@@ -189,6 +189,13 @@ public:
     bool isPassthrough() override { return m_sock_offload == TCP_SOCK_PASSTHROUGH; }
 
     int prepareListen() override;
+
+#if defined(DEFINED_ENVOY)
+    // Envoy can call listen() through a duplicate descriptor before XLIO tracks the duplicate.
+    // Read the socket options from that descriptor. Prepare the plan if the listener needs it.
+    // Return -1 on a discovery error so the application receives the error from listen().
+    static int prepare_duplicated_listen(int fd);
+#endif
     int shutdown(int __how) override;
 
     // Not always we can close immediately TCP socket: we can do that only after the TCP connection
@@ -489,6 +496,15 @@ private:
     // change this option. Return the current setting, or false if the kernel read fails.
     bool refresh_ip_transparent();
 
+    // Check whether the address family, application mode and steering settings support
+    // listener registrations. The caller checks socket-specific restrictions separately.
+    static bool supports_tcp_registration(sa_family_t family);
+
+    // Install receive rules for this listener on its eligible interfaces. For a transparent
+    // listener, include the rules that the plan selects on those interfaces. If an additional
+    // rule fails, remove this call's additional rules and keep the successful local binds.
+    bool attach_tcp_listen_rules(bool ip_transparent);
+
     // Reserve the ring that admitted the SYN and attach this child's exact wire tuple to it.
     // Return false if the child cannot use that ring or the ring cannot install the entry.
     bool attach_tcp_pending(const tcp_syn_admission &admission);
@@ -730,8 +746,18 @@ private:
     // pointer records the application listener to wake after both receive locks are
     // released. Set by accept_lwip_cb and consumed under the socket lock by rx_input_cb.
     sockinfo_tcp *m_accept_parent_to_wake = nullptr;
-    // received packet source (true if its from internal thread)
+
+    // Install the accelerated receive rules and start the kernel listener with the original
+    // backlog. Release the accelerated rules if kernel listen() fails. The caller holds the
+    // connection lock on entry. Ring attachment releases it temporarily and takes it again.
+    int install_listen_rules(int backlog);
+
+    // True for the child of a passive open. A transparent child uses this information to look
+    // up the route from the original service address back to the client before sending SYN-ACK.
     bool m_b_incoming;
+
+    // True after the child has installed its receive path. The accept callback checks this flag
+    // before it attaches a legacy receiver or promotes a pending exact match to the child.
     bool m_b_attached;
     bool m_timer_registered = false;
     /* Live timer-lock miss streak; stats retain the socket-lifetime high-water. */
