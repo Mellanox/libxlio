@@ -18,6 +18,42 @@ enum l4_shared_rule_priority : uint16_t {
     l4_shared_fixed_port = 4,
     l4_shared_all_ports = 5
 };
+
+// Record which devices need additional rules for one listener. The socket uses this
+// selection to check that its ring reservations cover all required devices.
+class l4_rx_device_selection {
+public:
+    // Resolve the process-wide discovery result before the public listen call succeeds.
+    // On failure, return -1 and set errno to the error from the scanner.
+    static int prepare();
+
+    // Collect the device names from plan entries that match this bound address and port.
+    // An entry with a wildcard interface makes every eligible device a candidate.
+    void select(const sock_addr &bound);
+
+    // Count an installation failure for this listener and log its file descriptor.
+    // Report the simple-ring requirement when the selected ring type prevents installation.
+    static void report_failure(int fd, bool unsupported_ring = false);
+
+    // Return true if this device matches a named interface or a wildcard in the selection.
+    bool includes(const std::string &device) const;
+
+    // Check the devices for which the socket reserved rings. Each named device must be
+    // present. A wildcard entry requires at least one reserved device.
+    bool covered_by(const std::set<std::string> &devices) const;
+
+    // Return true if any matching plan entry requests rules beyond the local bind.
+    bool has_additional_rules() const { return m_any_device || !m_required.empty(); }
+
+private:
+    // Names of devices required by entries for this bound endpoint. The socket checks
+    // coverage after reserving rings, so a missing device also counts as a failure.
+    std::set<std::string> m_required;
+
+    // A wildcard interface selects every eligible device. At least one must be available.
+    bool m_any_device = false;
+};
+
 // Outer key for shared hardware rules on a ring. Destinations in the same scope use
 // the same address prefix lengths, client network, worker partition and priority.
 struct l4_rule_scope {
@@ -70,5 +106,21 @@ template <> struct hash<l4_rule_scope> {
     }
 };
 } //namespace std
+
+// Identify a local receive address and its device for listener installation. The socket can
+// reserve several addresses on one device and select one to receive additional rules.
+struct l4_rx_interface {
+    // Local IPv4 address used to reserve this receive ring. The socket uses the same address
+    // to release its device reservation, including for traffic to a non-local service.
+    ip_address m_local;
+
+    // Linux name of the ingress network device. The ring checks transparent bind plan entries
+    // against this name so a rule for a named device is installed only on that device.
+    std::string m_name;
+
+    // True for the local address selected to receive additional listener rules on this
+    // device. The ring chooses the wire ports when it registers the listener.
+    bool m_bind_additional;
+};
 
 #endif
