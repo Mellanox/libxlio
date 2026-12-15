@@ -105,6 +105,14 @@ The report always contains these sections in this order:
 6. **Socket Summary** — socket counts, offload status, listen stats
 7. **Performance Indicators** — derived metrics with thresholds
 
+### Transparent bind plan
+
+The effective configuration section reports `transparent_bind_plan_source` as disabled, awaiting the first transparent listen, manual, or kernel. The first eligible transparent `listen()` completes automatic discovery before returning to the application, including in Envoy. Reading the report never starts discovery. The status and diagnostic fields record the scan result. A kernel read failure returns an error to the eligible listener, and later eligible listeners see the same error.
+
+For a complete plan, `transparent_bind_plan_json` contains the entire effective plan on one line in the manual file format. Copy the JSON value to a file and set `network.transparent.bind_plan_file` to its absolute path. A successful empty scan exports an empty listener array. An unsupported scan exports its independently proven entries. A failed scan has no JSON field. Per-entry text records include the original kernel rule or JSON entry location. The JSON contains only the effective selectors, grouped by listener. Each source uses the same endpoint matching rules. See [Transparent bind plans](transparent_bind_plan.md) for the field definitions.
+
+The process counters count additional physical listener rules installed, listener registrations, new pending connections admitted, packets that reached an additional software listener key and matched no eligible listener, and incomplete listener installations. These totals survive socket teardown. Packets filtered before reaching XLIO are visible in device or kernel counters.
+
 ### Effective Config Format
 Each non-default parameter is printed as:
 ```
@@ -1408,6 +1416,7 @@ are set via JSON config file or `XLIO_INLINE_CONFIG` environment variable.
 | Config Knob | Default | Description |
 |---|---|---|
 | `network.protocols.ip.mtu` | `0` (use OS) | MTU size override (0-9000). Set to 9000 for jumbo frames. |
+| `network.transparent.bind_plan_file` | Empty string | An absolute path selects a manual transparent bind plan. An empty path selects automatic discovery. |
 | `network.protocols.tcp.congestion_control` | `lwip` (0) | TCP CC algorithm: `lwip` (built-in lightweight CC, default) / `disable` (no CC — only for lossless fabrics with PFC). |
 | `network.protocols.tcp.timestamps` | `disable` | TCP timestamps for RTT estimation. `disable`/`enable`/`os` (follow OS). Enabling improves RTT accuracy but adds slight overhead. |
 | `network.protocols.tcp.timer_msec` | `100` | TCP fast timer cadence in milliseconds. RTO deadlines are stored in monotonic microseconds, but the timer thread checks them on this cadence. |
