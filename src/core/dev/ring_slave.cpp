@@ -331,8 +331,8 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
                     p_tmp_rfs = new (std::nothrow) rfs_tcp_conn_gro(
                         &flow_spec_5t, &m_ring, dst_port_filter, flow_tag_id, steering_index);
                 } else {
-                    p_tmp_rfs = new (std::nothrow) rfs_uc(&flow_spec_5t, &m_ring, dst_port_filter,
-                                                          flow_tag_id, steering_index);
+                    p_tmp_rfs = new (std::nothrow) rfs_tcp_conn(
+                        &flow_spec_5t, &m_ring, dst_port_filter, flow_tag_id, steering_index);
                 }
             } catch (xlio_exception &e) {
                 ring_logerr("%s", e.message.c_str());
