@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -76,14 +75,6 @@ thread_local thread_local_tcp_timers g_thread_local_tcp_timers;
 bind_no_port *g_bind_no_port = nullptr;
 
 static padded_lock_dummy g_lock_dummy_socket;
-
-// Concurrent listen and close calls wait here when one thread installs rules for their socket.
-// Each waiter checks the state of its own socket under its connection lock.
-static std::condition_variable_any &listen_install_completed()
-{
-    static std::condition_variable_any completed;
-    return completed;
-}
 
 /*
  * The following socket options are inherited by a connected TCP socket from the listening socket:
@@ -1010,18 +1001,6 @@ bool sockinfo_tcp::prepare_to_close(bool process_shutdown /* = false */)
     lock_tcp_con();
 
     m_state = SOCKINFO_CLOSING;
-    if (m_listener_phase.load(std::memory_order_relaxed) == listener_phase::installing ||
-        m_listen_waiters) {
-        // Ring installation temporarily releases this lock. Keep the listener alive until
-        // its bookkeeping is complete, before closing the PCB and detaching resources.
-        std::unique_lock<decltype(m_tcp_con_lock)> lock(m_tcp_con_lock, std::adopt_lock);
-        listen_install_completed().wait(lock, [this] {
-            return m_listener_phase.load(std::memory_order_relaxed) != listener_phase::installing &&
-                m_listen_waiters == 0;
-        });
-        lock.release();
-    }
-    m_listener_phase.store(listener_phase::inactive, std::memory_order_release);
     bool do_abort = safe_mce_sys().tcp_abort_on_close || m_n_rx_pkt_ready_list_count;
     bool is_listen_socket = is_server() || get_tcp_state(&m_pcb) == LISTEN;
 
@@ -3883,18 +3862,6 @@ int sockinfo_tcp::listen(int backlog)
         }
     }
     lock_tcp_con();
-    if (m_state == SOCKINFO_OPENED &&
-        m_listener_phase.load(std::memory_order_relaxed) == listener_phase::installing) {
-        std::unique_lock<decltype(m_tcp_con_lock)> lock(m_tcp_con_lock, std::adopt_lock);
-        ++m_listen_waiters;
-        listen_install_completed().wait(lock, [this] {
-            return m_listener_phase.load(std::memory_order_relaxed) != listener_phase::installing;
-        });
-        if (--m_listen_waiters == 0 && m_state == SOCKINFO_CLOSING) {
-            listen_install_completed().notify_all();
-        }
-        lock.release();
-    }
     if (m_state != SOCKINFO_OPENED) {
         errno = EBADF;
         unlock_tcp_con();
@@ -3940,25 +3907,11 @@ int sockinfo_tcp::listen(int backlog)
     tcp_clone_conn(&m_pcb, sockinfo_tcp::clone_conn_cb);
     tcp_accepted_pcb(&m_pcb, sockinfo_tcp::accepted_pcb_cb);
 
-    m_listener_phase.store(listener_phase::installing, std::memory_order_relaxed);
-    int rc = install_listen_rules(orig_backlog);
-    const bool closing = m_state != SOCKINFO_OPENED;
-    const bool active =
-        !closing && rc == 0 && !isPassthrough() && m_sock_state == TCP_SOCK_ACCEPT_READY;
-    m_listener_phase.store(active ? listener_phase::ready : listener_phase::inactive,
-                           std::memory_order_release);
-    if (closing || m_listen_waiters) {
-        listen_install_completed().notify_all();
-    }
-    if (closing) {
-        errno = EBADF;
-        rc = -1;
-    }
+    const int rc = install_listen_rules(orig_backlog);
     unlock_tcp_con();
     return rc;
 }
 
-// Called with the connection lock. Keep it held on return so phase publication and close serialize.
 int sockinfo_tcp::install_listen_rules(int orig_backlog)
 {
     bool success = false;
@@ -5257,9 +5210,6 @@ int sockinfo_tcp::shutdown(int __how)
 
     if (is_server()) {
         if (shut_rx) {
-            if (tcp_rules_ready()) {
-                m_listener_phase.store(listener_phase::inactive, std::memory_order_release);
-            }
             tcp_accept(&m_pcb, nullptr);
             tcp_syn_handled(&m_pcb, sockinfo_tcp::syn_received_drop_lwip_cb);
         }

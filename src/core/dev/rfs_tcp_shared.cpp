@@ -5,7 +5,6 @@
  */
 
 #include "rfs_tcp_shared.h"
-#include "core/sock/sockinfo_tcp.h"
 
 namespace {
 bool matches_prefix(in_addr_t address, in_addr_t network, uint8_t length)
@@ -19,8 +18,7 @@ const tcp_syn_admission *rfs_tcp_shared::select(const mem_buf_desc_t *packet) co
     for (const auto &r : m_registrations) {
         const auto &src = packet->rx.src;
         const auto &dst = packet->rx.dst;
-        if (r.m_listener->tcp_rules_ready() &&
-            (ntohs(src.get_in_port()) & r.m_scope.m_worker_mask) == r.m_scope.m_worker_value &&
+        if ((ntohs(src.get_in_port()) & r.m_scope.m_worker_mask) == r.m_scope.m_worker_value &&
             matches_prefix(src.get_ip_addr().get_in_addr(), r.m_scope.m_source,
                            r.m_scope.m_source_prefix) &&
             matches_prefix(dst.get_ip_addr().get_in_addr(),

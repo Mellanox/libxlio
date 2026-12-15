@@ -24,7 +24,7 @@ public:
     // and copies it before passing the packet to the socket.
     std::vector<tcp_syn_admission> m_registrations;
 
-    // Return the first ready registration whose address prefixes and worker partition
+    // Return the first registration whose address prefixes and worker partition
     // match the packet. Additional rules accept only an initial SYN. Return null on a miss.
     const tcp_syn_admission *select(const mem_buf_desc_t *packet) const;
 

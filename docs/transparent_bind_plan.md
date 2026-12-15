@@ -6,6 +6,8 @@ Set `IP_TRANSPARENT` before calling `listen()`. XLIO reads the option when it re
 
 The listener uses the same receive interfaces as a flow-based TCP listener. A bind to a specific local IPv4 address confines additional rules to that address’s interface. Entries naming another interface are ignored for this listener. An interface selector of `"*"` applies only to the bound interface. A bind to `0.0.0.0` allows matching entries on all eligible interfaces. A socket with `SO_BINDTODEVICE` installs only its ordinary bind rule.
 
+XLIO prepares the TCP listener and its callbacks before it attaches the receive rules. Each ring can deliver a matching SYN as soon as it installs the corresponding registration. This can happen while the listener is attaching rules on another ring or before the kernel `listen()` returns. Flow-based listeners also receive traffic as each rule is installed.
+
 The published plan groups wire entries by listener address and port. Each entry describes traffic the listener can accelerate. The scanner applies firewall DROP rules while compiling entries. The tuning report lists each entry and its origin. It also exports the effective entries together in the manual JSON format.
 
 ## Choosing the source

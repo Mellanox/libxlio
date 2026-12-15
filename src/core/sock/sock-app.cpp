@@ -154,7 +154,7 @@ static void log_worker_listener(sockinfo *si, int parent_fd, int worker_id)
         return;
     }
     auto *listener = dynamic_cast<sockinfo_tcp *>(si);
-    if (!listener || !listener->is_ip_transparent() || !listener->tcp_rules_ready()) {
+    if (!listener || !listener->is_ip_transparent() || listener->isPassthrough()) {
         return;
     }
     log_tcp_listener_steering(*listener, parent_fd, worker_id);

@@ -242,12 +242,6 @@ public:
     // rules. Its children inherit the value and use it when they prepare the TCP reply path.
     bool is_ip_transparent() const { return m_ip_transparent.load(std::memory_order_relaxed); }
 
-    // Return true once this listener has installed its rules and completed listen().
-    // The ring checks this state before it admits a new SYN through a registration.
-    bool tcp_rules_ready() const
-    {
-        return m_listener_phase.load(std::memory_order_acquire) == listener_phase::ready;
-    }
     int accept(struct sockaddr *__addr, socklen_t *__addrlen) override;
     int accept4(struct sockaddr *__addr, socklen_t *__addrlen, int __flags) override;
     int getsockname(sockaddr *__name, socklen_t *__namelen) override;
@@ -733,19 +727,6 @@ private:
     // admit until it closes. A new child inherits the listener's cached option value.
     std::atomic<bool> m_ip_transparent {false};
 
-    // Track whether the listener can admit new SYNs. During installation, another listen()
-    // call can wait for the result. The listener publishes ready after listen() succeeds.
-    enum class listener_phase : uint8_t { inactive, installing, ready };
-
-    // Track rule installation for this listener. Installation can release the socket lock.
-    // Other listen calls on this socket wait during that interval. The ring admits new traffic
-    // after the installer publishes ready. Receive shutdown and close clear that permission.
-    std::atomic<listener_phase> m_listener_phase {listener_phase::inactive};
-
-    // Count listen calls waiting for another thread to finish installing this socket's rules.
-    // Each waiter updates the count under m_tcp_con_lock. Close waits for the last one to
-    // reacquire the lock and leave the wait before it tears down the socket.
-    unsigned m_listen_waiters = 0;
     std::atomic<int32_t> m_snd_buf;
     uint32_t m_snd_buf_max;
 
@@ -762,7 +743,7 @@ private:
 
     // Install the accelerated receive rules and start the kernel listener with the original
     // backlog. Release the accelerated rules if kernel listen() fails. The caller holds the
-    // connection lock on entry and uses it to publish the result after this function returns.
+    // connection lock on entry. Ring attachment releases it temporarily and takes it again.
     int install_listen_rules(int backlog);
 
     // True for the child of a passive open. A transparent child uses this information to look
