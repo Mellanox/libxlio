@@ -2944,6 +2944,12 @@ void sockinfo_tcp::remove_timer()
 
 bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array)
 {
+    return rx_input_cb(p_rx_pkt_mem_buf_desc_info, pv_fd_ready_array, nullptr);
+}
+
+bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array,
+                               const tcp_syn_admission *admission)
+{
     struct tcp_pcb *pcb = nullptr;
 
     lock_tcp_con();
@@ -2991,7 +2997,7 @@ bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void 
     if (sock != this) {
         sock->m_tcp_con_lock.lock();
     }
-    L3_level_tcp_input((pbuf *)p_rx_pkt_mem_buf_desc_info, pcb);
+    L3_level_tcp_input_admitted((pbuf *)p_rx_pkt_mem_buf_desc_info, pcb, admission);
 
     // Take the wake target from the PCB socket: a reused TIME_WAIT connection
     // can receive the handshake directly through its existing steering rule.
@@ -4403,7 +4409,8 @@ err_t sockinfo_tcp::syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb)
     return ERR_OK;
 }
 
-err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb)
+err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                         const tcp_syn_admission *)
 {
     sockinfo_tcp *listen_sock = (sockinfo_tcp *)((arg));
 
@@ -4461,7 +4468,8 @@ err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb)
     return ERR_OK;
 }
 
-err_t sockinfo_tcp::syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb)
+err_t sockinfo_tcp::syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                              const tcp_syn_admission *)
 {
     sockinfo_tcp *listen_sock = (sockinfo_tcp *)((arg));
 
