@@ -238,6 +238,14 @@ int get_window_scaling_factor(int tcp_rmem_max, int core_rmem_max);
  */
 int get_ip_addr_from_ifname(const char *ifname, ip_addr &addr, sa_family_t family = AF_INET);
 
+// The kernel supplies this header at the start of each netlink address message.
+struct nlmsghdr;
+
+// Read the local IPv4 or IPv6 address from a kernel interface address message. Prefer
+// IFA_LOCAL on point-to-point links because IFA_ADDRESS can identify the peer there.
+// Return false if the message has no usable local address.
+bool get_local_ip_from_addrmsg(const nlmsghdr *message, ip_address &address);
+
 /**
  * Get Ethernet ip address from interface index
  *

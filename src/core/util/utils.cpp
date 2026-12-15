@@ -755,6 +755,39 @@ public:
     nlmsghdr *get_nlmsghdr() { return reinterpret_cast<nlmsghdr *>(m_buf.data()); }
 };
 
+bool get_local_ip_from_addrmsg(const nlmsghdr *message, ip_address &address)
+{
+    if (message->nlmsg_type != RTM_NEWADDR ||
+        message->nlmsg_len < NLMSG_LENGTH(sizeof(ifaddrmsg))) {
+        return false;
+    }
+    auto *ifa = static_cast<const ifaddrmsg *>(NLMSG_DATA(message));
+    if (ifa->ifa_family != AF_INET && ifa->ifa_family != AF_INET6) {
+        return false;
+    }
+    const size_t size = ifa->ifa_family == AF_INET ? sizeof(in_addr) : sizeof(in6_addr);
+    const void *local = nullptr;
+    int len = IFA_PAYLOAD(message);
+    for (auto *rta = IFA_RTA(ifa); RTA_OK(rta, len); rta = RTA_NEXT(rta, len)) {
+        if (RTA_PAYLOAD(rta) != size) {
+            continue;
+        }
+        // Point-to-point links put the peer in IFA_ADDRESS and the local endpoint in IFA_LOCAL.
+        if (rta->rta_type == IFA_LOCAL) {
+            local = RTA_DATA(rta);
+            break;
+        }
+        if (rta->rta_type == IFA_ADDRESS) {
+            local = RTA_DATA(rta);
+        }
+    }
+    if (!local) {
+        return false;
+    }
+    address = ip_address(local, ifa->ifa_family);
+    return true;
+}
+
 int get_ip_addr_from_ifindex(uint32_t ifindex, ip_addr &addr, sa_family_t family)
 {
     try {
@@ -792,14 +825,9 @@ int get_ip_addr_from_ifindex(uint32_t ifindex, ip_addr &addr, sa_family_t family
                     continue;
                 }
 
-                uint32_t rta_len = IFA_PAYLOAD(nl);
-                for (auto rta = IFA_RTA(ifa); RTA_OK(rta, rta_len); rta = RTA_NEXT(rta, rta_len)) {
-                    if (rta->rta_type != IFA_ADDRESS) {
-                        continue;
-                    }
-                    addr = (family == AF_INET)
-                        ? ip_addr(*reinterpret_cast<in_addr *>(RTA_DATA(rta)), AF_INET)
-                        : ip_addr(*reinterpret_cast<in6_addr *>(RTA_DATA(rta)), AF_INET6);
+                ip_address local;
+                if (get_local_ip_from_addrmsg(nl, local)) {
+                    addr = ip_addr(local, family);
                     return 0;
                 }
             }
