@@ -9,6 +9,7 @@
 
 #include <config.h>
 #include <infiniband/verbs.h>
+#include "utils/types.h"
 
 // Per device decision for mkey relaxed ordering. No hardware, logging, or configuration access.
 enum class ro_decision {
@@ -47,9 +48,13 @@ static inline bool ro_decision_passes_flag(ro_decision verdict)
 static inline unsigned int ro_dm_mr_access(bool caps_ro_only)
 {
     unsigned int access = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_ZERO_BASED;
+#ifdef DEFINED_IBV_ACCESS_RELAXED_ORDERING
     if (caps_ro_only) {
         access |= IBV_ACCESS_RELAXED_ORDERING;
     }
+#else
+    NOT_IN_USE(caps_ro_only);
+#endif
     return access;
 }
 #endif /* DEFINED_IBV_DM */
