@@ -1096,7 +1096,9 @@ EXPORT_SYMBOL int XLIO_SYMBOL(setsockopt)(int __fd, int __level, int __optname,
 {
     srdr_logdbg_entry("fd=%d, level=%d, optname=%d", __fd, __level, __optname);
 
-    if (!__optval) {
+    // IP_TRANSPARENT reports EINVAL for a zero-length value, including a null pointer.
+    // Let its socket handler (or the native descriptor) preserve the kernel's error ordering.
+    if (!__optval && !(__level == IPPROTO_IP && __optname == IP_TRANSPARENT)) {
         errno = EFAULT;
         return -1;
     }
