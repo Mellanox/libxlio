@@ -47,22 +47,28 @@ private:
     // Append an eligible packet to the current aggregate or start a new aggregate. Flush
     // buffered data before sending an ineligible packet to the socket to preserve order.
     bool dispatch_established(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array) override;
+
     // Remove the batch reservation during retirement. The GRO manager flushes the stream
     // before the last reference to the connection is released.
     void release_gro() override;
+
     // Set the headers and lengths for the aggregate, then send it to the socket. Return
     // the buffers to the ring if the socket does not retain them.
     inline void flush_gro_desc(void *pv_fd_ready_array);
+
     // Append this payload buffer and advance the expected TCP sequence number. Return false
     // without appending if the resulting aggregate would reach the byte limit.
     inline bool add_packet(mem_buf_desc_t *mem_buf_desc, void *payload_ptr, tcphdr *p_tcp_h);
+
     // Start an aggregate with this packet. Save its header, sequence range, length and
     // timestamp fields for use when the next segment arrives.
     inline void init_gro_desc(mem_buf_desc_t *mem_buf_desc, uint16_t ip_tot_len_pkt,
                               tcphdr *p_tcp_h);
+
     // Check the TCP flags, payload and option length before aggregation. Use the socket
     // receive sequence to exclude segments that it has already received in full.
     inline bool tcp_check(mem_buf_desc_t *mem_buf_desc, tcphdr *p_tcp_h);
+
     // Check the option layout and echoed timestamp before appending a segment with TCP
     // timestamps. Segments without a timestamp option pass this check.
     inline bool timestamp_check(tcphdr *p_tcp_h);

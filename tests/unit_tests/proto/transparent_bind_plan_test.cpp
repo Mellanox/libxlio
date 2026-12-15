@@ -50,15 +50,19 @@ public:
     // Legacy mangle table metadata returned by IPT_SO_GET_INFO. The fixture updates the rule
     // count, offsets, and table size as it constructs the test input.
     xlio_ipt_getinfo m_info = {};
+
     // Packed legacy entries returned by IPT_SO_GET_ENTRIES. Tests can change individual bytes
     // to exercise the production decoder and its validation checks.
     std::vector<unsigned char> m_blob;
+
     // Error number returned when this fixture opens a netlink socket. The default represents
     // an absent nftables backend. Tests can select a permission failure.
     int m_nft_error = EPROTONOSUPPORT;
+
     // Error number for the legacy table query. Zero returns the prepared table. Tests set a
     // nonzero value to simulate a failed read.
     int m_legacy_error = 0;
+
     // Number of socket descriptors the scanner has closed. The fixture counts these separately
     // from inventory files so tests can check that the scanner released its sockets.
     unsigned m_closed = 0;
@@ -69,10 +73,13 @@ public:
         {"/proc/sys/kernel/osrelease", "test\n"},
         {"/lib/modules/test/modules.builtin", ""},
         {"/proc/thread-self/net/ip_tables_names", "mangle\n"}};
+
     // Unread content of the inventory file currently open on the synthetic descriptor.
     std::string m_pending_file;
+
     // Number of legacy table sockets opened. Tests check that absent tables receive no query.
     unsigned m_legacy_sockets = 0;
+
     // Open one file from the simulated inventory. Save its contents for read().
     // Return ENOENT for a path that the test did not add.
     int open(const char *path, int) override
@@ -85,6 +92,7 @@ public:
         m_pending_file = item->second;
         return 20;
     }
+
     // Copy up to count bytes from the open inventory file. Each call starts where the previous
     // read ended. Return zero at the end of the file.
     ssize_t read(int, void *buf, size_t count) override
@@ -94,6 +102,7 @@ public:
         m_pending_file.erase(0, n);
         return static_cast<ssize_t>(n);
     }
+
     // Fail netlink socket requests with the selected error. Count each legacy socket request
     // so tests can check when discovery queried the legacy backend.
     int socket(int family, int, int) override
@@ -105,14 +114,17 @@ public:
         ++m_legacy_sockets;
         return 11;
     }
+
     // Return a send failure for netlink requests. This fixture provides only legacy table
     // replies through getsockopt().
     ssize_t sendto(int, const void *, size_t, int, const sockaddr *, socklen_t) override
     {
         return -1;
     }
+
     // Return a receive failure. Tests that need netlink replies use the nftables fixture.
     ssize_t recvmsg(int, msghdr *, int) override { return -1; }
+
     // Return success for each descriptor. Count closed sockets separately from inventory files
     // so tests can check that discovery released its sockets.
     int close(int fd) override
@@ -120,6 +132,7 @@ public:
         m_closed += fd != 20;
         return 0;
     }
+
     // Copy the requested table metadata or packed entries into a buffer of the expected size.
     // Return the configured legacy error when the test simulates a failed query.
     int getsockopt(int, int, int name, void *data, socklen_t *len) override
@@ -349,9 +362,11 @@ class nft_fixture : public table_fixture {
     // Netlink datagrams waiting for the scanner. The fake sender adds replies for each
     // request, and the fake receiver returns them in order.
     std::deque<wire> m_replies;
+
     // Sequence number from the most recent request. The fixture copies it into every reply to
     // that request.
     unsigned m_seq = 0;
+
     // Encode an aligned netlink message with the sequence number of the current request.
     // Set the multipart flag for messages that belong to a dump.
     wire msg(int type, const wire &payload, bool multi)
@@ -368,6 +383,7 @@ class nft_fixture : public table_fixture {
         }
         return out;
     }
+
     // Add the IPv4 netfilter header to the reply attributes. Queue the resulting nftables
     // message for the next receive call.
     void add_reply(unsigned type, const wire &content, bool multi)
@@ -382,27 +398,35 @@ public:
     // Encoded nftables rules for the test snapshot. A rule dump returns them in insertion
     // order so tests can exercise kernel rule precedence.
     std::vector<wire> m_rules;
+
     // Attach the worker chain to prerouting at the same priority as the first chain.
     // Tests can then check both possible hook orders in one nftables snapshot.
     bool m_tied_hooks = false;
+
     // The fixture can attach the prerouting chain to one named device. The scanner
     // must distinguish this unsupported policy from a failure to read the table.
     bool m_device_hook = false;
+
     // Makes the next and subsequent receives report MSG_TRUNC. Tests use this flag to verify
     // that discovery rejects incomplete datagrams.
     bool m_truncate = false;
+
     // Makes the receiver write an invalid netlink message length into the reply. This
     // exercises the size check in the production reader.
     bool m_corrupt_length = false;
+
     // Makes later generation queries return a different ID from the first query. Tests use it
     // to exercise snapshot change detection and retry.
     bool m_change_generation = false;
+
     // Changes the nftables generation during a legacy table read. This tests whether the
     // scanner detects a change between its two backend observations.
     bool m_change_on_legacy_read = false;
+
     // Generation returned in the normal nftables reply. The simulated legacy read can change
     // this value between the initial and final checks.
     unsigned m_generation_id = 1;
+
     // Read the legacy table through the base fixture. When requested, change the nftables
     // generation during that read so the scanner must retry its snapshot.
     int getsockopt(int fd, int level, int option, void *value, socklen_t *len) override
@@ -412,18 +436,22 @@ public:
         }
         return table_fixture::getsockopt(fd, level, option, value, len);
     }
+
     // Number of generation queries already answered. The fixture can distinguish the first
     // observation from later observations and simulate a ruleset update.
     unsigned m_generations = 0;
+
     // Start with an absent legacy table so tests can exercise nftables alone. Tests can
     // clear the legacy error to enable both backends.
     nft_fixture() { m_legacy_error = ENOENT; }
+
     // Return a separate descriptor for netlink requests. Use the base fixture for legacy
     // sockets so tests can count legacy queries independently.
     int socket(int family, int type, int protocol) override
     {
         return family == AF_NETLINK ? 12 : table_fixture::socket(family, type, protocol);
     }
+
     // Queue replies for a generation query or a table, chain or rule dump. End each dump
     // with NLMSG_DONE so discovery can detect the end of a multipart reply.
     ssize_t sendto(int, const void *buf, size_t len, int, const sockaddr *, socklen_t) override
@@ -470,6 +498,7 @@ public:
         m_replies.push_back(msg(NLMSG_DONE, {}, true));
         return len;
     }
+
     // Copy the next queued datagram into the caller's buffer and identify the netlink family.
     // Tests can set an invalid length or the truncation flag to exercise receive errors.
     ssize_t recvmsg(int, msghdr *msg, int) override
@@ -493,6 +522,7 @@ public:
         msg->msg_flags = m_truncate ? MSG_TRUNC : 0;
         return packet.size();
     }
+
     // Append a rule to the named chain in the mangle table. Include the handle only when
     // the test supplies a nonzero value.
     void add(const std::string &chain, const wire &expr, uint64_t handle = 0)
@@ -657,6 +687,7 @@ TEST(transparent_bind_plan_discovery, nft_changes_generation_during_dump_retries
 TEST(transparent_bind_plan_discovery, legacy_user_chain_inherits_interface_and_excluded_destination)
 {
     table_fixture kernel;
+
     // The base chain jumps to a user chain containing a single port-443 target.
     const size_t step = sizeof(xlio_ipt_entry) + xt_aligned_size(sizeof(xt_standard_target));
     kernel.m_blob.resize(step);
@@ -729,6 +760,7 @@ TEST(transparent_bind_plan_discovery, unrelated_udp_and_unreachable_rules_do_not
 TEST(transparent_bind_plan_discovery, predicate_expansion_limit_is_unsupported_policy)
 {
     nft_fixture kernel;
+
     // Each negated address or port splits a range. Combining the three fields produces
     // more regions than the compiler can retain, although the kernel supplied a valid rule.
     wire predicates;

@@ -27,6 +27,7 @@
 struct xlio_socket_attr;
 class poll_group;
 class sockinfo_tcp;
+
 // The ring supplies this record when it selects a listener for an incoming SYN.
 // The socket uses the record to attach the new child to the same ring and rule.
 struct tcp_syn_admission;
@@ -187,6 +188,7 @@ public:
     bool isPassthrough() override { return m_sock_offload == TCP_SOCK_PASSTHROUGH; }
 
     int prepareListen() override;
+
 #if defined(DEFINED_ENVOY)
     // Envoy can call listen() through a duplicate descriptor before XLIO tracks the duplicate.
     // Read the socket options from that descriptor. Prepare the plan if the listener needs it.
@@ -235,9 +237,11 @@ public:
     }
     int bind(const sockaddr *__addr, socklen_t __addrlen) override;
     int listen(int backlog) override;
+
     // Read the socket's cached IP_TRANSPARENT option. The listener uses it to select receive
     // rules. Its children inherit the value and use it when they prepare the TCP reply path.
     bool is_ip_transparent() const { return m_ip_transparent.load(std::memory_order_relaxed); }
+
     // Return true once this listener has installed its rules and completed listen().
     // The ring checks this state before it admits a new SYN through a registration.
     bool tcp_rules_ready() const
@@ -286,6 +290,7 @@ public:
 
     void update_header_field(data_updater *updater) override;
     bool rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array) override;
+
     // Deliver a received packet to the TCP stack. For a new SYN, pass the selected listener
     // registration to the child setup callback. Other receive paths pass a null pointer.
     bool rx_input_cb(mem_buf_desc_t *desc, void *ready, const tcp_syn_admission *admission);
@@ -487,19 +492,24 @@ private:
     void tcp_timer(int64_t timer_now_us);
     bool poll_and_progress_rx();
     bool check_last_rx_poll_progress(unsigned int prev_sndbuf, bool all_drained);
+
     // Read IP_TRANSPARENT from the kernel socket when one exists. A duplicate descriptor can
     // change this option. Return the current setting, or false if the kernel read fails.
     bool refresh_ip_transparent();
+
     // Check whether the address family, application mode and steering settings support
     // listener registrations. The caller checks socket-specific restrictions separately.
     static bool supports_tcp_registration(sa_family_t family);
+
     // Install receive rules for this listener on its eligible interfaces. For a transparent
     // listener, include the rules that the plan selects on those interfaces. If an additional
     // rule fails, remove this call's additional rules and keep the successful local binds.
     bool attach_tcp_listen_rules(bool ip_transparent);
+
     // Reserve the ring that admitted the SYN and attach this child's exact wire tuple to it.
     // Return false if the child cannot use that ring or the ring cannot install the entry.
     bool attach_tcp_pending(const tcp_syn_admission &admission);
+
     // Ask the ring to deliver packets for the pending connection to the established child.
     // Set found when the socket already has a receive entry. The caller uses this flag to
     // distinguish a failed promotion from a child that still needs flow-based attachment.
@@ -717,39 +727,48 @@ private:
     // Persistent receive shutdown, independent of consumed epoll notifications.
     // Queried under the epoll lock, where taking m_tcp_con_lock would invert locks.
     std::atomic<bool> m_rx_shutdown {false};
+
     // Cache the IPv4 IP_TRANSPARENT option. A listener with a kernel socket reads the option
     // when it installs its receive rules. Those rules determine which new connections it can
     // admit until it closes. A new child inherits the listener's cached option value.
     std::atomic<bool> m_ip_transparent {false};
+
     // Track whether the listener can admit new SYNs. During installation, another listen()
     // call can wait for the result. The listener publishes ready after listen() succeeds.
     enum class listener_phase : uint8_t { inactive, installing, ready };
+
     // Track rule installation for this listener. Installation can release the socket lock.
     // Other listen calls on this socket wait during that interval. The ring admits new traffic
     // after the installer publishes ready. Receive shutdown and close clear that permission.
     std::atomic<listener_phase> m_listener_phase {listener_phase::inactive};
+
     // Count listen calls waiting for another thread to finish installing this socket's rules.
     // Each waiter updates the count under m_tcp_con_lock. Close waits for the last one to
     // reacquire the lock and leave the wait before it tears down the socket.
     unsigned m_listen_waiters = 0;
     std::atomic<int32_t> m_snd_buf;
     uint32_t m_snd_buf_max;
+
     // Listener that owns this child's pending handshake. Accept clears the pointer before it
     // queues the child. The established child releases its steering through its own receive flow.
     sockinfo_tcp *m_parent;
+
     // RSS has three levels: application listener -> RSS child listener -> incoming socket.
     // m_parent identifies the RSS child listener while the incoming handshake is pending;
     // it is cleared before the established socket is queued for accept. This separate
     // pointer records the application listener to wake after both receive locks are
     // released. Set by accept_lwip_cb and consumed under the socket lock by rx_input_cb.
     sockinfo_tcp *m_accept_parent_to_wake = nullptr;
+
     // Install the accelerated receive rules and start the kernel listener with the original
     // backlog. Release the accelerated rules if kernel listen() fails. The caller holds the
     // connection lock on entry and uses it to publish the result after this function returns.
     int install_listen_rules(int backlog);
+
     // True for the child of a passive open. A transparent child uses this information to look
     // up the route from the original service address back to the client before sending SYN-ACK.
     bool m_b_incoming;
+
     // True after the child has installed its receive path. The accept callback checks this flag
     // before it attaches a legacy receiver or promotes a pending exact match to the child.
     bool m_b_attached;
@@ -810,6 +829,7 @@ private:
      */
     bool m_b_xlio_socket_dirty = false;
     uintptr_t m_xlio_socket_userdata = 0;
+
     // Hardware rule returned by legacy steering when a socket detaches from a poll group.
     // The socket deletes it after the group transition or during cleanup. A managed passive
     // child releases its rule inside the ring and leaves this pointer empty.

@@ -319,6 +319,7 @@ TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
         // The clone callback gives lwIP this PCB. The test reads its ports and state after
         // injecting the SYN and checks that the listener kept its own port.
         tcp_pcb m_child {};
+
         // The SYN callback saves the admission pointer it received. The test compares it with
         // the pointer passed into the receive path for this packet.
         const tcp_syn_admission *m_selected = nullptr;

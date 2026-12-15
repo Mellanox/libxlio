@@ -26,17 +26,22 @@ public:
     // Resolve the process-wide discovery result before the public listen call succeeds.
     // On failure, return -1 and set errno to the error from the scanner.
     static int prepare();
+
     // Collect the device names from plan entries that match this bound address and port.
     // An entry with a wildcard interface makes every eligible device a candidate.
     void select(const sock_addr &bound);
+
     // Count an installation failure for this listener and log its file descriptor.
     // Report the simple-ring requirement when the selected ring type prevents installation.
     static void report_failure(int fd, bool unsupported_ring = false);
+
     // Return true if this device matches a named interface or a wildcard in the selection.
     bool includes(const std::string &device) const;
+
     // Check the devices for which the socket reserved rings. Each named device must be
     // present. A wildcard entry requires at least one reserved device.
     bool covered_by(const std::set<std::string> &devices) const;
+
     // Return true if any matching plan entry requests rules beyond the local bind.
     bool has_additional_rules() const { return m_any_device || !m_required.empty(); }
 
@@ -44,6 +49,7 @@ private:
     // Names of devices required by entries for this bound endpoint. The socket checks
     // coverage after reserving rings, so a missing device also counts as a failure.
     std::set<std::string> m_required;
+
     // A wildcard interface selects every eligible device. At least one must be available.
     bool m_any_device = false;
 };
@@ -54,18 +60,23 @@ struct l4_rule_scope {
     // IPv4 client network in network byte order. The NIC and the receive path compare the
     // leading m_source_prefix bits of the packet's source address with this network.
     in_addr_t m_source = 0;
+
     // Bits of the transport source port that select an Envoy worker partition, in host byte order.
     // A zero mask allows the rule to receive packets from every client port.
     uint16_t m_worker_mask = 0;
+
     // Source-port value for this partition, in host byte order. A packet selects this rule
     // when its source port, masked with m_worker_mask, equals this value.
     uint16_t m_worker_value = 0;
+
     // Hardware priority of this match. The NIC selects the lower number when rules overlap.
     // The ring keeps rules at different priorities in separate map entries.
     uint16_t m_priority = 0;
+
     // Number of leading bits to compare in the client IPv4 address. Zero accepts any client.
     // The rule builder uses this length to set the source-address mask in hardware.
     uint8_t m_source_prefix = 0;
+
     // Number of leading bits to compare in the destination IPv4 address. The destination network
     // is in the inner map key. A local bind uses 32 to match its address exactly.
     uint8_t m_destination_prefix = 0;
@@ -102,9 +113,11 @@ struct l4_rx_interface {
     // Local IPv4 address used to reserve this receive ring. The socket uses the same address
     // to release its device reservation, including for traffic to a non-local service.
     ip_address m_local;
+
     // Linux name of the ingress network device. The ring checks transparent bind plan entries
     // against this name so a rule for a named device is installed only on that device.
     std::string m_name;
+
     // True for the local address selected to receive additional listener rules on this
     // device. The ring chooses the wire ports when it registers the listener.
     bool m_bind_additional;

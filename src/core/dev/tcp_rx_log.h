@@ -18,6 +18,7 @@ struct endpoint_text {
     // Formatted IPv4 address and host-order TCP port. This object keeps the string valid
     // for the debug call that prints the client or original service endpoint.
     char m_text[INET_ADDRSTRLEN + 6];
+
     // Format the network-order IPv4 address and port as a dotted address and a decimal port.
     endpoint_text(const ip_address &ip, in_port_t port)
     {
@@ -26,6 +27,7 @@ struct endpoint_text {
         inet_ntop(AF_INET, &value, address, sizeof(address));
         snprintf(m_text, sizeof(m_text), "%s:%u", address, ntohs(port));
     }
+
     // Return the formatted endpoint for a log call. The pointer stays valid while this
     // object exists.
     const char *c_str() const { return m_text; }

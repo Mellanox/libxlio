@@ -22,17 +22,20 @@ public:
     // Select the source at initialization. When enabled with a manual file, read and validate
     // the file now. An empty path defers automatic discovery until a listener requests it.
     transparent_bind_plan_cache(bool enabled, const char *manual_file);
+
     // Return the published plan, or null if disabled. In automatic mode, call scan once,
     // validate its result, and call the optional report function before publication. Other
     // listeners wait for that first scan and receive the same result.
     const transparent_bind_plan *get_plan(const std::function<transparent_bind_plan()> &scan,
                                           void (*report)(const transparent_bind_plan &) = nullptr);
+
     // Inspect the published plan without starting a scan or waiting for one. Return null
     // until a result is available. The pointer stays valid for the lifetime of this cache.
     const transparent_bind_plan *snapshot() const
     {
         return m_published.load(std::memory_order_acquire);
     }
+
     // Return the source selected at initialization. Callers can distinguish a manual file
     // read error from an automatic scan that has not yet run.
     transparent_bind_plan_source source() const { return m_source; }
@@ -41,12 +44,15 @@ private:
     // Source selected at initialization. It distinguishes disabled capture, automatic
     // discovery, and a manual file or file error. Only automatic mode can start a scan.
     transparent_bind_plan_source m_source;
+
     // Coordinates the first automatic scan. Concurrent listeners wait here for its result,
     // including an empty plan or a failure.
     std::once_flag m_scan_once;
+
     // Storage for the process plan. The manual reader or the first automatic scan fills it
     // once. Listeners can read it for the lifetime of this cache.
     transparent_bind_plan m_plan;
+
     // Pointer to the completed plan. A null pointer means no result is available. Reports can
     // check it without starting a scan or waiting for one.
     std::atomic<const transparent_bind_plan *> m_published {nullptr};

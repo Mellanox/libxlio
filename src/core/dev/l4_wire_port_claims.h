@@ -17,6 +17,7 @@ public:
     // Reserve this wire port for the bound endpoint. Repeated registrations for the same
     // endpoint share the claim. Log the device index and return false if another endpoint owns it.
     bool acquire(in_port_t wire_port, const sock_addr &bound, int ifindex);
+
     // Remove one listener registration. The last withdrawal makes the wire port available
     // to a different bound endpoint on this device.
     void withdraw(in_port_t wire_port);
@@ -28,12 +29,15 @@ private:
         // Address and transport port supplied by bind(). All listeners that register this
         // wire port on the device must use this same bound endpoint.
         sock_addr m_bound;
+
         // Number of listener registrations for this wire port across the device's rings.
         // A child holds its hardware reference in the ring and does not add a registration here.
         size_t m_registrations;
     };
+
     // Protects the port owners and their registration counts during listener attach and detach.
     std::mutex m_mutex;
+
     // The key is the transport destination port in network byte order. Zero represents the
     // all-port match and can coexist with fixed-port matches. Each value identifies the
     // owner and counts its registrations. The last withdrawal makes the port available again.

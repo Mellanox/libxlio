@@ -19,6 +19,7 @@ class rfs_tcp_conn_gro;
 class gro_mgr {
 public:
     gro_mgr(uint32_t flow_max, uint32_t buf_max);
+
     // Add the stream to the current receive batch so flush_all() can deliver its packets.
     // Return false if all stream slots are reserved.
     bool reserve_stream(rfs_tcp_conn_gro *rfs_tcp_conn_gro);
@@ -27,6 +28,7 @@ public:
     inline uint32_t get_buf_max() { return m_n_buf_max; }
     inline uint32_t get_byte_max() { return MAX_AGGR_BYTE_PER_STREAM; }
     void flush_all(void *pv_fd_ready_array);
+
     // Clear this stream from the batch and flush its buffered packets. Clear the slot first
     // because the receive callback can retire the same stream during the flush.
     void remove_stream(rfs_tcp_conn_gro *rfs_tcp_conn_gro);

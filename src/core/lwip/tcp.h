@@ -125,6 +125,7 @@ typedef err_t (*tcp_accept_fn)(void *arg, struct tcp_pcb *newpcb, err_t err);
 /* The ring supplies this record when it admits a SYN. lwIP passes the record to the
  * socket callback so the new child can use the ring and rule that received the packet. */
 struct tcp_syn_admission;
+
 /** Function prototype for tcp syn received callback functions. Called when a new
  * syn is received.
  *
@@ -135,6 +136,7 @@ struct tcp_syn_admission;
  */
 typedef err_t (*tcp_syn_handled_fn)(void *arg, struct tcp_pcb *newpcb,
                                     const struct tcp_syn_admission *admission);
+
 /* A SYN can reuse an existing connection in TIME_WAIT. Its callback receives that
  * connection's control block and prepares the socket for the next handshake. */
 typedef err_t (*tcp_syn_tw_handled_fn)(void *arg, struct tcp_pcb *newpcb);
@@ -285,6 +287,7 @@ struct tcp_pcb {
     ip_output_fn ip_output;
     /* the accept callback for listen- and normal pcbs */
     tcp_accept_fn accept;
+
     /* Local TCP port in host byte order. A listener stores its bind port. A passive child
      * takes the destination port from the SYN so that its replies use the service port. */
     u16_t local_port;

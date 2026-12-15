@@ -24,16 +24,19 @@ void append_address(rule &r, field key, uint32_t address, uint32_t mask, bool in
 namespace {
 constexpr unsigned max_output = 4096;
 constexpr unsigned max_states = 131072;
+
 // Represent an inclusive range of IPv4 addresses or ports in host byte order. The evaluator
 // intersects and splits these ranges as it follows the firewall rules.
 struct interval {
     // First value in this inclusive interval, in host byte order. The splitter uses it to
     // calculate the lower boundary of an intersection.
     uint32_t m_lo = 0;
+
     // Last value in this inclusive interval, in host byte order. The splitter uses it to
     // preserve the values above a match.
     uint32_t m_hi = UINT32_MAX;
 };
+
 // Describe packets that share one path through the rules. Each packet must meet all address,
 // port, and ingress interface restrictions in this region.
 struct region {
@@ -42,12 +45,15 @@ struct region {
     // m_dst holds the possible service addresses on this path. Destination tests narrow this
     // interval.
     interval m_src, m_dst;
+
     // TCP destination ports still possible on this path. Evaluation starts with every port
     // from 1 through 65535.
     interval m_ports {1, UINT16_MAX};
+
     // Exact ingress interface for this path. An empty name covers all interfaces except the
     // names in m_excluded_ifaces.
     std::string m_iface;
+
     // Interface names removed from a wildcard region by earlier conditions. The evaluator
     // uses these exclusions when it follows later rules and compares possible hook orders.
     std::vector<std::string> m_excluded_ifaces;
@@ -101,6 +107,7 @@ struct prefix {
     // First IPv4 address of a CIDR block, in network byte order. The compiler puts this
     // address into a source or destination selector.
     uint32_t m_network;
+
     // Number of leading bits shared by addresses in this block. The compiler uses this length
     // to represent exactly the addresses in a terminal region.
     uint8_t m_length;
@@ -121,28 +128,34 @@ std::vector<prefix> prefixes(interval ip)
     }
     return result;
 }
+
 // Remember the current position in one chain. A jump keeps the caller frame on the stack
 // so a return can resume evaluation at the rule after the jump.
 struct frame {
     // Chain currently executing at this level of a jump. The evaluator borrows the chain from
     // the decoded tables for the duration of compilation.
     const chain *m_body;
+
     // Index of the next rule in this chain. A jump keeps this position so evaluation can
     // resume here when the called chain returns.
     size_t m_pc = 0;
 };
+
 // Keep the position and packet region for one path through prerouting. If a condition
 // splits the packets, each resulting region can continue from the same rule position.
 struct cursor {
     // Packets that took this path through the rules. Each test narrows or splits this region
     // before evaluation continues.
     region m_scope;
+
     // Active chain and its callers. The evaluator pushes a frame on a jump and pops it on
     // return or at chain end.
     std::vector<frame> m_stack;
+
     // Index of the next prerouting hook. The evaluator enters it after the current chain stack
     // empties.
     size_t m_hook = 0;
+
     // Most recent TPROXY rule on this path. At the end of all hooks, the compiler emits a bind
     // entry only if a rule selected a target.
     const rule *m_owner = nullptr;
@@ -154,9 +167,11 @@ struct terminal_match {
     // Packets that reach the end of this path. The scanner keeps the port interval intact
     // until it has compared the results of all possible hook orders.
     region m_scope;
+
     // Final TPROXY rule for these packets. A null pointer means that XLIO must leave them
     // on the kernel path. Two orders can select different rules with the same target.
     const rule *m_owner;
+
     // True if a later hook order gave this region a different target. Keep the original
     // owner for comparison and diagnostics until all orders have been evaluated.
     bool m_disputed = false;
@@ -332,20 +347,26 @@ class evaluator {
     // Decoded nftables and legacy chains for this snapshot. The evaluator borrows them to find
     // base chains and jump targets.
     const chains &m_all;
+
     // Prerouting base chains that can affect IPv4 TCP traffic. The evaluator sorts them by
     // priority and tests the permitted orders for tied priorities.
     std::vector<const chain *> m_roots;
+
     // Paths that still need evaluation. The evaluator takes one path at a time and appends the
     // paths produced by a rule or chain transition.
     std::vector<cursor> m_pending;
+
     // Final packet regions for the hook order under evaluation. Comparison also needs regions
     // that stay on the kernel path, since another order might redirect the same packets.
     std::vector<terminal_match> m_terminal;
+
     // True if prerouting hooks share a priority. Only these snapshots need to compare orders.
     bool m_compare_orders = false;
+
     // Accumulates diagnostics from every order. The evaluator adds
     // the agreed capture entries after it compares the final regions.
     transparent_bind_plan m_result;
+
     // Number of evaluation steps charged to this hook order. The evaluator stops expanding
     // paths when it reaches its work limit.
     size_t m_states = 0;
@@ -369,6 +390,7 @@ class evaluator {
             m_result.m_diagnostic += why + "\n";
         }
     }
+
     // Save the final owner and move the packet region into the results for this hook order.
     // Keep kernel-owned regions as well when another hook order must be compared.
     void record(region &scope, const rule *owner)
@@ -383,6 +405,7 @@ class evaluator {
             m_terminal.push_back({std::move(scope), owner});
         }
     }
+
     // Compare the current hook order with earlier orders. Split differing region boundaries
     // at their intersections and mark regions whose final target depends on hook order.
     void common_outcome(std::vector<terminal_match> &proven, const std::string &priorities)
@@ -436,6 +459,7 @@ class evaluator {
         }
         proven.swap(common);
     }
+
     // Charge one evaluation step and check the number of pending paths. If a limit is
     // exceeded, discard the pending paths and completed regions for this order.
     bool budget()
@@ -448,6 +472,7 @@ class evaluator {
         m_terminal.clear();
         return false;
     }
+
     // Convert one resolved region to source and destination prefixes and wire ports for
     // its listener. Check the full expansion against the entry limit before adding it.
     void emit(const region &r, const rule &owner)
@@ -486,6 +511,7 @@ class evaluator {
             }
         }
     }
+
     // Apply the rule action to packets that passed its conditions. Queue the next position
     // if evaluation continues, or record the packets that must stay on the kernel path.
     void route(cursor &at, const rule &r)
@@ -593,6 +619,7 @@ public:
     {
         m_result.m_status = transparent_bind_plan_status::complete;
     }
+
     // Evaluate eligible prerouting chains in priority order, including the supported
     // permutations of tied priorities. Emit the agreed redirects and return the plan.
     transparent_bind_plan run()
@@ -624,6 +651,7 @@ public:
         auto proven = std::move(m_terminal);
         for (unsigned order = 1; order < (1U << ties.size()); ++order) {
             std::string priorities;
+
             // Each bit selects the order of one tied pair. Swap the pairs whose bits changed.
             const unsigned changed = order ^ (order - 1U);
             for (size_t bit = 0; bit < ties.size(); ++bit) {

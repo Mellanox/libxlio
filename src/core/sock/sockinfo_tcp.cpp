@@ -3738,6 +3738,7 @@ bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
             }
             for (auto &flow : attached) {
                 ip_addr address(flow.get_local_if(), AF_INET);
+
                 // The temporary reservation ensures that this reference uses the same ring.
                 auto *resources = can_record ? create_nd_resources(address) : nullptr;
                 bool recorded = false;

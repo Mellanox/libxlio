@@ -24,9 +24,11 @@ struct bytes {
     // First byte of an attribute or other value in the reply buffer. Readers borrow this
     // memory only while they decode the current netlink message.
     const uint8_t *m_p = nullptr;
+
     // Number of bytes available from m_p. Decoders check this length before they read a number,
     // a name, or nested attributes.
     size_t m_n = 0;
+
     // Read a 32-bit integer in network byte order and return it in host byte order. Reject
     // a payload of any other size.
     uint32_t integer() const
@@ -36,6 +38,7 @@ struct bytes {
         memcpy(&v, m_p, 4);
         return ntohl(v);
     }
+
     // Read one name terminated by a single null byte. Reject an empty buffer, a missing
     // terminator, or a null byte before the end.
     std::string str() const
@@ -58,6 +61,7 @@ template <typename F> void attributes(bytes data, const F &fn)
         data.m_n -= padded;
     }
 }
+
 // Index the attributes at one level of a netlink reply by type. The index borrows each
 // payload from the reply so nested decoders can use the same buffer.
 class attrs {
@@ -74,9 +78,11 @@ public:
             require(m_values.emplace(id, value).second, "duplicate nftables attribute");
         });
     }
+
     // Check whether this group contains the given attribute type. The decoder uses this
     // test before it reads an optional attribute.
     bool has(unsigned id) const { return m_values.count(id) != 0; }
+
     // Return the payload for a required attribute type. Throw a read error when this
     // group has no such attribute.
     bytes get(unsigned id) const
@@ -85,22 +91,27 @@ public:
         require(it != m_values.end(), "missing nftables attribute");
         return it->second;
     }
+
     // Read the required attribute as a four-byte network integer. Return the value in host
     // byte order for comparison with the nftables constants.
     uint32_t num(unsigned id) const { return get(id).integer(); }
+
     // Read the required attribute as a null-terminated name. The returned string owns the
     // name bytes after the reply buffer is released.
     std::string str(unsigned id) const { return get(id).str(); }
+
     // Open the specified nested attribute and return the NFTA_DATA_VALUE payload. Its
     // bytes remain valid only while the current reply buffer exists.
     bytes data(unsigned id) const { return attrs(get(id)).get(NFTA_DATA_VALUE); }
 };
+
 // Send nftables queries and check their replies on one netfilter socket. Each query has a
 // sequence number so replies can be associated with the request that produced them.
 struct nft_socket : table_socket {
     // Sequence number for this socket. Each request increments it, and every message in the
     // reply must carry that number.
     unsigned m_seq = 0;
+
     // Open a raw netfilter socket through the supplied interface. The base class closes
     // it after the last request or when discovery fails.
     nft_socket(kernel_table_api &io)
@@ -119,6 +130,7 @@ struct nft_socket : table_socket {
             // Netlink header sent with this request. It gives the kernel the command, request
             // flags, message length, and sequence number.
             nlmsghdr m_hdr;
+
             // Netfilter header following the netlink header. The request sets its address
             // family to AF_UNSPEC so the kernel can return tables across families.
             nfgenmsg m_gen;
@@ -208,6 +220,7 @@ struct nft_socket : table_socket {
         }
         throw read_error("netfilter dump exceeds scanner limits", E2BIG);
     }
+
     // Request the current nftables generation ID. Discovery compares two observations to
     // detect a table change during the scan.
     uint32_t generation()
@@ -222,22 +235,27 @@ struct nft_socket : table_socket {
 // Identify the source of a register value. An invalid slot has no value that the decoder
 // can use in a comparison or as a TPROXY target.
 enum class kind { invalid, src, dst, port, l4, family, iface, literal };
+
 // Describe a value produced by a load or mask operation in this rule. Later expressions
 // use its source and width to translate a comparison or read a TPROXY target.
 struct reg {
     // Source of the value held in this nftables register. The decoder uses it to recognize
     // packet fields and immediate constants.
     kind m_from = kind::invalid;
+
     // Width of the register value in bytes. The decoder checks comparison widths and
     // invalidates values that overlap a new register write.
     size_t m_len = 0;
+
     // Accumulated address mask in host byte order. The decoder applies bitwise masks before it
     // converts an address comparison to a network prefix.
     uint32_t m_mask = UINT32_MAX;
+
     // View of a constant loaded by an immediate expression. TPROXY reads this constant when
     // the rule supplies a target address or port.
     bytes m_literal;
 };
+
 // The 128-bit registers alias groups of four 32-bit register slots.
 unsigned slot(uint32_t id)
 {
@@ -263,15 +281,19 @@ struct expressions {
     // Policy rule under construction for this sequence of nftables expressions. The decoder
     // appends conditions and records the action here.
     rule &m_r;
+
     // Qualified table identifier for this rule. The decoder prefixes a jump destination with
     // it so equal chain names in different tables remain distinct.
     const std::string &m_table;
+
     // Sixteen 32-bit register slots shared by the expressions in one rule. Register writes
     // record a value at its first slot and invalidate overlapping values.
     std::array<reg, 16> m_regs {};
+
     // True after the decoder sees a terminating verdict or xtables TPROXY target. A later
     // expression with behavior other than a counter makes this rule unsupported.
     bool m_terminal = false;
+
     // Install a decoded value in its first 32-bit register slot. Invalidate every previous
     // value that overlaps this write, including a value that starts in an earlier slot.
     void store(uint32_t id, reg v)
@@ -288,6 +310,7 @@ struct expressions {
         }
         m_regs[idx] = v;
     }
+
     // Translate a register comparison with inclusive bounds and optional inversion. Record
     // the packet condition, skip the rule if it excludes IPv4 TCP, or mark it unsupported.
     void cmp(const reg &reg, bytes lo, bytes hi, bool inverse)
@@ -330,6 +353,7 @@ struct expressions {
         const field key = reg.m_from == kind::src
             ? field::source
             : (reg.m_from == kind::dst ? field::destination : field::port);
+
         // nft can compare only the leading address bytes of a CIDR. The remaining
         // bytes span their full range even when the comparison operand is a scalar.
         const unsigned shift = key == field::port ? 0U : (4U - reg.m_len) * 8U;
@@ -345,6 +369,7 @@ struct expressions {
                 {key, first, (high << shift) | ((UINT32_C(1) << shift) - 1U), inverse, {}});
         }
     }
+
     // Apply one expression to this rule and its register state. An expression that cannot
     // be represented makes the rule unsupported if a packet can reach it.
     void decode(const std::string &name, const attrs &a)

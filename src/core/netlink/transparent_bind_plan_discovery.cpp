@@ -49,15 +49,18 @@ public:
     {
         return syscall(SYS_openat, AT_FDCWD, path, flags);
     }
+
     // Read inventory bytes into the supplied buffer. Pass the byte count or error back to
     // the inventory reader so it can handle short reads and interruptions.
     ssize_t read(int fd, void *buf, size_t count) override
     {
         return syscall(SYS_read, fd, buf, count);
     }
+
     // Open a kernel socket for the requested firewall backend. Pass the descriptor directly
     // to the table reader.
     int socket(int f, int t, int p) override { return syscall(SYS_socket, f, t, p); }
+
     // Send a netfilter command to the address supplied by the caller. Return the byte count
     // so the caller can detect an incomplete request.
     ssize_t sendto(int f, const void *b, size_t n, int flags, const sockaddr *a,
@@ -65,18 +68,21 @@ public:
     {
         return syscall(SYS_sendto, f, b, n, flags, a, len);
     }
+
     // Receive the next netfilter datagram. Let the kernel fill the sender address and
     // flags along with the reply bytes.
     ssize_t recvmsg(int fd, msghdr *msg, int flags) override
     {
         return syscall(SYS_recvmsg, fd, msg, flags);
     }
+
     // Read table metadata or packed entries from the IPv4 socket. Pass the kernel reply
     // length back to the legacy table reader.
     int getsockopt(int f, int level, int name, void *v, socklen_t *n) override
     {
         return syscall(SYS_getsockopt, f, level, name, v, n);
     }
+
     // Close the underlying Linux descriptor. The inventory reader and table socket both
     // use this call to release their descriptors.
     int close(int f) override { return syscall(SYS_close, f); }
@@ -99,8 +105,10 @@ static bool read_inventory(kernel_table_api &api, const std::string &path, std::
     struct close_file {
         // Close the inventory descriptor through the same interface that opened it.
         kernel_table_api &m_api;
+
         // Descriptor owned by this guard until the read completes or raises an error.
         int m_fd;
+
         // Close the descriptor on every exit from the reader. Use the same interface that
         // opened it so the matching implementation receives the close.
         ~close_file() { m_api.close(m_fd); }

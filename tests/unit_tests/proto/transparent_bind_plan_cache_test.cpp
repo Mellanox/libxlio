@@ -27,12 +27,15 @@ public:
         }
         close(fd);
     }
+
     // Remove the temporary file at the end of the test. A test can also remove it earlier
     // to exercise a missing file.
     ~manual_file() { unlink(m_path); }
+
     // Replace the file contents with the supplied text. Close the output stream before
     // the cache opens the file.
     void write(const std::string &contents) { std::ofstream(m_path) << contents; }
+
     // Writable file name template that mkstemp replaces with a unique path. Tests pass this
     // path to the manual reader and remove the file after use.
     char m_path[32] = "/tmp/xlio-plan-XXXXXX";

@@ -221,10 +221,12 @@ public:
     bool enable_striding_rq;
     bool enable_relaxed_ordering;
     bool tcp_2t_rules;
+
     // Enables IPv4 transparent listener steering for this process. Initialization uses this
     // setting to select a transparent bind plan source. The listen path also checks it before
     // attachment.
     bool m_tcp_transparent_enable;
+
     // Absolute path to the manual JSON transparent bind plan. XLIO reads this file at
     // initialization. An empty string selects kernel discovery on the first eligible transparent
     // listen.

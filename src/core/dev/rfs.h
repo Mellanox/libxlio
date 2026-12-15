@@ -31,11 +31,14 @@ public:
         , m_flow_tuple(flow_tuple)
     {
     }
+
     // The ring owns this map. The filter looks up the shared hardware handle and count
     // when a socket attaches or detaches.
     shared_match_map &m_map;
+
     // Destination used to find the rule in the ring map on each attach and detach.
     sock_addr m_key;
+
     // Match tuple used to prepare the hardware rule shared by users of this filter.
     flow_tuple m_flow_tuple;
 };
@@ -74,9 +77,11 @@ public:
     // Install a NIC rule for this scope and destination. Return the handle to the caller,
     // which stores it in the ring's shared entry. Return null if installation fails.
     rfs_rule *create_listener_rule(const l4_rule_scope &scope, const sock_addr &key);
+
     // Return the receive ring if this flow uses a simple ring. A GRO stream uses this
     // ring to reserve aggregation space, update statistics and return receive buffers.
     ring_simple *get_ring_simple() const { return m_p_ring_simple; }
+
     // Return the first registered socket, or null if no socket is attached. A GRO stream
     // reads this socket after attachment to get the TCP receive sequence number.
     sockinfo *get_first_sink() const { return m_n_sinks_list_entries ? m_sinks_list[0] : nullptr; }
@@ -92,18 +97,22 @@ protected:
     flow_tuple m_flow_tuple;
     ring_slave *m_p_ring;
     ring_simple *m_p_ring_simple;
+
     // Optional filter owned by this RFS. Legacy shared rules use it to find their count
     // in the ring map. Managed TCP children keep this pointer null throughout their life.
     rfs_rule_filter *m_p_rule_filter;
+
     // Primary NIC rule handle for this RFS. A listener builder transfers its handle to the
     // ring's counted map. A promoted 5T child keeps its exact handle here.
     rfs_rule *m_rfs_flow = nullptr;
+
     // Array of registered sockets for normal RFS dispatch. Promotion adds the managed child
     // as a sink. During the handshake the child RFS sends packets to the admitting listener.
     sockinfo **m_sinks_list;
     uint32_t m_n_sinks_list_entries; // Number of actual sinks in the array (we shrink the array if
                                      // a sink is removed)
     uint32_t m_n_sinks_list_max_length;
+
     // Tag to program in the NIC rule. A direct socket tag allows the ring to bypass tuple
     // lookup. Managed listener and child rules use software lookup for their packets.
     uint32_t m_flow_tag_id;
@@ -120,6 +129,7 @@ protected:
     // Header values the NIC compares under m_match_mask. For a managed listener these include
     // the client and service networks, the worker partition value and the wire destination port.
     dpcp::match_params m_match_value;
+
     // Bits of each header field that participate in the NIC comparison. A managed listener
     // sets the IPv4 prefix masks, the source-port partition mask and the fixed or all-port mask.
     dpcp::match_params m_match_mask;
