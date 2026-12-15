@@ -274,6 +274,15 @@ void sockinfo::insert_epoll_event(uint64_t events)
 
 int sockinfo::set_ring_attr(xlio_ring_alloc_logic_attr *attr)
 {
+    const bool ingress = (attr->comp_mask & XLIO_RING_ALLOC_MASK_RING_INGRESS) && attr->ingress;
+    const bool pinned = ingress && m_ring_alloc_logic_rx.is_ingress_pinned();
+    if (pinned &&
+        (attr->ring_alloc_logic != m_ring_alloc_log_rx.get_ring_alloc_logic() ||
+         ((attr->comp_mask & XLIO_RING_ALLOC_MASK_RING_USER_ID) &&
+          attr->user_id != m_ring_alloc_log_rx.get_user_id_key()))) {
+        errno = EOPNOTSUPP;
+        return SOCKOPT_NO_XLIO_SUPPORT;
+    }
     if ((attr->comp_mask & XLIO_RING_ALLOC_MASK_RING_ENGRESS) && attr->engress) {
         if (set_ring_attr_helper(&m_ring_alloc_log_tx, attr)) {
             return SOCKOPT_NO_XLIO_SUPPORT;
@@ -286,7 +295,7 @@ int sockinfo::set_ring_attr(xlio_ring_alloc_logic_attr *attr)
                 ring_allocation_logic_tx(get_fd(), m_ring_alloc_log_tx).calc_res_key_by_logic();
         }
     }
-    if ((attr->comp_mask & XLIO_RING_ALLOC_MASK_RING_INGRESS) && attr->ingress) {
+    if (ingress && !pinned) {
         ring_alloc_logic_attr old_key(*m_ring_alloc_logic_rx.get_key());
 
         if (set_ring_attr_helper(&m_ring_alloc_log_rx, attr)) {
@@ -942,18 +951,25 @@ bool sockinfo::detach_receiver(flow_tuple_with_local_if &flow_key, rfs_rule **ru
 
     si_logdbg("Detaching %s from ring %p", flow_key.to_str().c_str(), p_ring);
 
-    // Detach tuple
+    // The caller can have supplied a key in the map itself.
+    auto detached_key = flow_key;
     unlock_rx_q();
-    p_ring->detach_flow(flow_key, this, rule_extract);
+    p_ring->detach_flow(detached_key, this, rule_extract);
     lock_rx_q();
 
-    // Un-map flow from local map
+    // An attach can rehash the map while the socket lock is dropped. Re-find the
+    // association so a concurrent detach cannot release its device reservation twice.
+    rx_flow_iter = m_rx_flow_map.find(detached_key);
+    if (rx_flow_iter == m_rx_flow_map.end() || rx_flow_iter->second != p_ring) {
+        return false;
+    }
     m_rx_flow_map.erase(rx_flow_iter);
 
-    return destroy_nd_resources(ip_addr(flow_key.get_local_if(), flow_key.get_family()));
+    return destroy_nd_resources(ip_addr(detached_key.get_local_if(), detached_key.get_family()));
 }
 
-net_device_resources_t *sockinfo::create_nd_resources(const ip_addr &ip_local)
+net_device_resources_t *sockinfo::create_nd_resources(const ip_addr &ip_local,
+                                                      const resource_allocation_key *admitting_key)
 {
     net_device_resources_t *p_nd_resources = nullptr;
 
@@ -980,15 +996,23 @@ net_device_resources_t *sockinfo::create_nd_resources(const ip_addr &ip_local)
          * corruption happens during ring releasing
          * Exception: RING_LOGIC_PER_IP - different ip generate different keys
          */
-        if (m_rx_ring_map.size() &&
-            (m_ring_alloc_logic_rx.get_alloc_logic_type() != RING_LOGIC_PER_IP)) {
+        if (admitting_key && m_ring_alloc_logic_rx.get_alloc_logic_type() != RING_LOGIC_PER_IP) {
+            key = m_ring_alloc_logic_rx.get_key();
+            *key = *admitting_key;
+        } else if (m_rx_ring_map.size() &&
+                   (m_ring_alloc_logic_rx.get_alloc_logic_type() != RING_LOGIC_PER_IP)) {
             key = m_ring_alloc_logic_rx.get_key();
         } else {
             key = m_ring_alloc_logic_rx.create_new_key(ip_local);
         }
+        resource_allocation_key reserved_key(*key);
         m_rx_ring_map_lock.unlock();
         /* coverity[sleep] */
-        nd_resources.p_ring = nd_resources.p_ndv->reserve_ring(key);
+        try {
+            nd_resources.p_ring = nd_resources.p_ndv->reserve_ring(key);
+        } catch (const std::bad_alloc &) {
+            nd_resources.p_ring = nullptr;
+        }
         m_rx_migration_lock.unlock();
         lock_rx_q();
         if (!nd_resources.p_ring) {
@@ -997,8 +1021,28 @@ net_device_resources_t *sockinfo::create_nd_resources(const ip_addr &ip_local)
             goto err;
         }
 
-        // Add new net_device to rx_map
-        m_rx_nd_map[ip_local] = nd_resources;
+        // Recheck under the socket lock. A competing attachment may have reserved
+        // this device while reserve_ring ran, in which case its entry owns the reservation.
+        bool inserted = false;
+        try {
+            inserted = m_rx_nd_map.emplace(ip_local, nd_resources).second;
+        } catch (const std::bad_alloc &) {
+            unlock_rx_q();
+            nd_resources.p_ndv->release_ring(&reserved_key);
+            lock_rx_q();
+            return nullptr;
+        }
+        if (!inserted) {
+            // This duplicate reservation keeps the queue alive until we can release it.
+            // Pin the resident entry across the lock handoff below.
+            auto *resident = &m_rx_nd_map.at(ip_local);
+            ++resident->refcnt;
+            unlock_rx_q();
+            nd_resources.p_ndv->release_ring(&reserved_key);
+            lock_rx_q();
+            rx_add_ring_cb(resident->p_ring);
+            return resident;
+        }
 
         rx_nd_iter = m_rx_nd_map.find(ip_local);
         if (rx_nd_iter == m_rx_nd_map.end()) {
@@ -1034,31 +1078,24 @@ bool sockinfo::destroy_nd_resources(const ip_addr &ip_local)
     BULLSEYE_EXCLUDE_BLOCK_END
 
     p_nd_resources = &(rx_nd_iter->second);
-
-    p_nd_resources->refcnt--;
-
-    // Release the new CQ from ring (dummy_flow_key is not used)
+    // The device reference keeps this ring alive while removing its CQ can drop the
+    // socket lock. Only after that callback finishes can another detach be the last.
     rx_del_ring_cb(p_nd_resources->p_ring);
-
-    if (p_nd_resources->refcnt == 0) {
-
-        // Release ring reference
+    if (--p_nd_resources->refcnt == 0) {
+        auto *device = p_nd_resources->p_ndv;
+        resource_allocation_key key(
+            *(m_ring_alloc_logic_rx.get_alloc_logic_type() == RING_LOGIC_PER_IP
+                  ? m_ring_alloc_logic_rx.create_new_key(ip_local)
+                  : m_ring_alloc_logic_rx.get_key()));
+        m_rx_nd_map.erase(ip_local);
         unlock_rx_q();
-        resource_allocation_key *key;
-        if (m_ring_alloc_logic_rx.get_alloc_logic_type() != RING_LOGIC_PER_IP) {
-            key = m_ring_alloc_logic_rx.get_key();
-        } else {
-            key = m_ring_alloc_logic_rx.create_new_key(ip_local);
-        }
-        if (p_nd_resources->p_ndv->release_ring(key) < 0) {
-            lock_rx_q();
-            si_logerr("Failed to release ring for allocation key %s on ip %s",
-                      m_ring_alloc_logic_rx.get_key()->to_str().c_str(), ip_local.to_str().c_str());
+        const int result = device->release_ring(&key);
+        lock_rx_q();
+        if (result < 0) {
+            si_logerr("Failed to release ring for allocation key %s on ip %s", key.to_str().c_str(),
+                      ip_local.to_str().c_str());
             return false;
         }
-        lock_rx_q();
-
-        m_rx_nd_map.erase(rx_nd_iter);
     }
 
     return true;
