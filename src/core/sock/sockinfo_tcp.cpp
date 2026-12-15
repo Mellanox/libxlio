@@ -3684,27 +3684,27 @@ bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
             const bool ordinary = eligible &&
                 (bound_device ? local == m_so_bindtodevice_ip
                               : (!bound_ip || local == m_bound.get_ip_addr()));
-            const bool extra = eligible && !devices.count(name) && targets_for_bind.includes(name);
-            if (!ordinary && !extra) {
+            if (!ordinary) {
                 continue;
             }
+            const bool extra = !devices.count(name) && targets_for_bind.includes(name);
             auto *resources = create_nd_resources(address);
             if (!resources) {
-                local_ok &= !ordinary;
+                local_ok = false;
                 additional_ok &= !extra;
                 continue;
             }
             reservations.push_back(address);
             auto *slave = dynamic_cast<ring_simple *>(resources->p_ring);
             if (!slave) {
-                legacy_local |= ordinary;
+                legacy_local = true;
                 additional_ok &= !extra;
                 continue;
             }
             if (extra) {
                 devices.insert(name);
             }
-            targets[slave].push_back({local, name, ordinary, extra});
+            targets[slave].push_back({local, name, extra});
         }
     } catch (const std::bad_alloc &) {
         local_ok = false;

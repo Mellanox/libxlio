@@ -4,6 +4,8 @@ An application sets `IP_TRANSPARENT` on its listening socket and binds the addre
 
 Set `IP_TRANSPARENT` before calling `listen()`. XLIO reads the option when it registers the listener’s receive rules. Detecting later changes to the option for transparent admission is unsupported, including changes through a duplicate file descriptor. Clearing the option leaves existing rules eligible to admit new connections. Setting it on an already registered ordinary listener does not add transparent rules.
 
+The listener uses the same receive interfaces as a flow-based TCP listener. A bind to a specific local IPv4 address confines additional rules to that address’s interface. Entries naming another interface are ignored for this listener. An interface selector of `"*"` applies only to the bound interface. A bind to `0.0.0.0` allows matching entries on all eligible interfaces. A socket with `SO_BINDTODEVICE` installs only its ordinary bind rule.
+
 The published plan groups wire entries by listener address and port. Each entry describes traffic the listener can accelerate. The scanner applies firewall DROP rules while compiling entries. The tuning report lists each entry and its origin. It also exports the effective entries together in the manual JSON format.
 
 ## Choosing the source

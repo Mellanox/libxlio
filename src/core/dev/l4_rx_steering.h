@@ -18,8 +18,7 @@ enum l4_shared_rule_priority : uint16_t {
     l4_shared_fixed_port = 4,
     l4_shared_all_ports = 5
 };
-// One bound socket can reserve rings on several devices. This selection tells the
-// socket which devices it needs to install the additional rules for its bound endpoint.
+// Select the bind plan entries that apply to the interfaces of the ordinary listener bind.
 class l4_rx_device_selection {
 public:
     // Resolve the process-wide discovery result before the public listen call succeeds.
@@ -89,9 +88,6 @@ struct l4_rx_interface {
     // Linux name of the ingress network device. The ring checks transparent bind plan entries
     // against this name so a rule for a named device is installed only on that device.
     std::string name;
-    // True when the socket's ordinary bind covers this local address. The ring then installs
-    // a local match for the local address and the socket's bound port.
-    bool bind_local;
     // True for the local address selected to receive additional listener rules on this
     // device. The ring chooses the wire ports when it registers the listener.
     bool bind_additional;

@@ -244,14 +244,12 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
     };
     try {
         for (const auto &iface : interfaces) {
-            if (iface.bind_local) {
-                transparent_bind_plan_entry bind;
-                bind.m_dst_network = iface.local.get_in_addr();
-                bind.m_dst_prefix = 32;
-                if (!install(iface, bound_port, false, {&bind})) {
-                    local_ok = false;
-                    return false;
-                }
+            transparent_bind_plan_entry bind;
+            bind.m_dst_network = iface.local.get_in_addr();
+            bind.m_dst_prefix = 32;
+            if (!install(iface, bound_port, false, {&bind})) {
+                local_ok = false;
+                return false;
             }
         }
     } catch (const std::bad_alloc &) {

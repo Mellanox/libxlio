@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 #include "dev/l4_rx_steering.h"
+#include "dev/net_device_table_mgr.h"
 #include "proto/transparent_bind_plan.h"
 #include "core/tuning_report_printer.h"
 #include "vlogger/vlogger.h"
@@ -28,8 +29,16 @@ void l4_rx_device_selection::select(const sock_addr &bound)
     }
     const auto ip = bound.get_ip_addr().get_in_addr();
     const auto port = ntohs(bound.get_in_port());
+    const auto *device = ip
+        ? g_p_net_device_table_mgr->get_net_device_val(ip_addr(bound.get_ip_addr(), AF_INET))
+        : nullptr;
     for (const auto &target_listener : plan->m_listeners) {
         for (const auto &entry : target_listener.m_entries) {
+            // Entries for another device do not participate in this listener's installation.
+            if (ip &&
+                (!device || (entry.m_ifname != "*" && entry.m_ifname != device->get_ifname()))) {
+                continue;
+            }
             uint16_t wire_port;
             if (plan->match_wire_port(target_listener, entry, ip, port, wire_port)) {
                 if (entry.m_ifname == "*") {
