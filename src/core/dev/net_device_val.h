@@ -124,6 +124,8 @@ typedef std::vector<slave_data_t *> slave_data_vector_t;
 
 class ip_data {
 public:
+    // Local address on this interface. Device discovery prefers IFA_LOCAL on point-to-point
+    // links so receive reservations use the local endpoint even when IFA_ADDRESS names the peer.
     ip_address local_addr;
     int flags;
     uint8_t prefixlen;
