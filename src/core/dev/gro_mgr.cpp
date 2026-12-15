@@ -6,6 +6,8 @@
 
 #include "dev/gro_mgr.h"
 #include "dev/rfs_uc_tcp_gro.h"
+#include "utils/bullseye.h"
+#include "vlogger/vlogger.h"
 
 #define MODULE_NAME "gro_mgr"
 
@@ -43,10 +45,25 @@ bool gro_mgr::is_stream_max()
     return (m_n_flow_count >= m_n_flow_max);
 }
 
+void gro_mgr::remove_stream(rfs_uc_tcp_gro *rfs_uc_tcp_gro)
+{
+    for (uint32_t i = 0; i < m_n_flow_count; ++i) {
+        if (m_p_rfs_arr[i] == rfs_uc_tcp_gro) {
+            m_p_rfs_arr[i] = nullptr;
+            rfs_uc_tcp_gro->flush(nullptr);
+            return;
+        }
+    }
+}
+
 void gro_mgr::flush_all(void *pv_fd_ready_array)
 {
     for (uint32_t i = 0; i < m_n_flow_count; i++) {
-        m_p_rfs_arr[i]->flush(pv_fd_ready_array);
+        auto *rfs_uc_tcp_gro = m_p_rfs_arr[i];
+        m_p_rfs_arr[i] = nullptr;
+        if (rfs_uc_tcp_gro) {
+            rfs_uc_tcp_gro->flush(pv_fd_ready_array);
+        }
     }
     m_n_flow_count = 0;
 }

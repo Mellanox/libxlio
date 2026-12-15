@@ -32,22 +32,29 @@ struct gro_mem_buf_desc {
 
 class gro_mgr;
 
-/**
- * @class rfs_uc_tcp_gro
- *
- * Object to manages the sink list of a UC TCP GRO flow
- * This object is used for maintaining the sink list and dispatching packets
- *
- */
+// Collect consecutive TCP segments for one unicast flow. The ring flushes the
+// collected segments to the socket through the sink list inherited from rfs_uc.
+// A flow-based attachment needs only this object. Keep listener registration
+// fields in the derived class so ordinary TCP flows retain the 3.80 GRO layout.
+// This keeps unused fields out of the CPU cache during packet processing.
 class rfs_uc_tcp_gro : public rfs_uc {
 public:
     rfs_uc_tcp_gro(flow_tuple *flow_spec_5t, ring_slave *p_ring,
                    rfs_rule_filter *rule_filter = nullptr, uint32_t flow_tag_id = 0,
                    int steering_index = -1);
 
-    virtual bool rx_dispatch_packet(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
+    bool rx_dispatch_packet(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array) override;
 
-    void flush(void *pv_fd_ready_array);
+    // Deliver the current batch. A registered child holds a reference during this
+    // call because its socket can detach from the ring while it receives the batch.
+    virtual void flush(void *pv_fd_ready_array);
+
+    ~rfs_uc_tcp_gro() override;
+
+protected:
+    // Remove this flow from the GRO manager and deliver any buffered packets.
+    // A registered child calls this before it releases its last map reference.
+    void release_gro();
 
 private:
     inline void flush_gro_desc(void *pv_fd_ready_array);
