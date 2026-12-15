@@ -238,6 +238,9 @@ struct shared_match {
 // use a destination map directly. TCP filters use one destination map for each ring scope.
 using shared_match_map = std::unordered_map<sock_addr, shared_match>;
 
+// Track which bound endpoint uses each wire port. The ring must acquire a claim before
+// it publishes an additional listener registration. A conflicting claim stops registration.
+class l4_wire_port_claims;
 class ring_slave;
 
 template <typename KEY4T, typename KEY2T, typename HDR> class steering_handler {
@@ -360,6 +363,10 @@ protected:
     descq_t m_zc_pool;
     transport_type_t m_transport_type; /* transport ETH/IB */
     std::unique_ptr<ring_stats_t> m_p_ring_stat;
+
+    // Non-owning pointer to the network device's registry. A simple ring sets this pointer
+    // at construction and uses it to register and withdraw owners of transparent wire ports.
+    l4_wire_port_claims *m_wire_port_claims = nullptr;
     uint16_t m_vlan;
     bool m_flow_tag_enabled;
     const bool m_b_sysvar_eth_mc_l2_only_rules;
@@ -370,7 +377,7 @@ protected:
 private:
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
-    uint8_t padding[50] = {};
+    uint8_t padding[42] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");
