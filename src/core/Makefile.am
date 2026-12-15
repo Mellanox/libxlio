@@ -128,6 +128,9 @@ libxlio_la_SOURCES := \
 	lwip/cc_lwip.c \
 	lwip/cc_none.c \
 	\
+	proto/transparent_bind_plan_cache.cpp \
+	proto/transparent_bind_plan_cache.h \
+	proto/transparent_bind_plan.h \
 	proto/ip_frag.cpp \
 	proto/flow_tuple.cpp \
 	proto/xlio_lwip.cpp \
