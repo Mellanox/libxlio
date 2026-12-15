@@ -1,6 +1,6 @@
 # XLIO Configuration Reference
 
-This file documents all 124 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
+This file documents all 126 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
 
 > **Auto-generated** from the JSON schema by `generate_docs.py`. Do not edit manually.
 
@@ -73,8 +73,10 @@ This file documents all 124 XLIO runtime configuration parameters with their typ
   - [`network.protocols.tcp.rto_floor_msec`](#networkprotocolstcprto_floor_msec) — TCP retransmission timeout floor (msec)
   - [`network.protocols.tcp.timer_msec`](#networkprotocolstcptimer_msec) — TCP timer interval (msec)
   - [`network.protocols.tcp.timestamps`](#networkprotocolstcptimestamps) — TCP timestamps mode
+  - [`network.protocols.tcp.transparent.enable`](#networkprotocolstcptransparentenable) — Enable TCP transparent listeners
   - [`network.protocols.tcp.wmem`](#networkprotocolstcpwmem) — Write buffer size (bytes)
   - [`network.timing.hw_ts_conversion`](#networktiminghw_ts_conversion) — Timestamp conversion mode
+  - [`network.transparent.bind_plan_file`](#networktransparentbind_plan_file) — Transparent bind plan file
 - **[PERFORMANCE](#performance)**
   - [`performance.buffers.batching_mode`](#performancebuffersbatching_mode) — Buffer batching mode
   - [`performance.buffers.rx.buf_size`](#performancebuffersrxbuf_size) — RX buffer size
@@ -1675,6 +1677,16 @@ provide no local benefit.
 
 **Default:** `"disable" (0)`
 
+### `network.protocols.tcp.transparent.enable`
+
+> **Type:** boolean
+>
+> **Maps to:** `XLIO_TCP_TRANSPARENT_ENABLE`
+
+Enable receive rules for IPv4 transparent TCP listeners.
+
+**Default:** `true`
+
 ### `network.protocols.tcp.wmem`
 
 > **Type:** integer (bytes, min: 0) or string with size suffix (B, KB, MB, GB)
@@ -1749,6 +1761,16 @@ disable for all devices to ensure consistent behavior across interfaces.
 - Modern hardware (ConnectX-6 Dx+), wall-clock with minimal overhead: "rtc" (5)
 
 **Default:** `"system" (3)`
+
+### `network.transparent.bind_plan_file`
+
+> **Type:** string
+>
+> **Maps to:** `XLIO_TRANSPARENT_BIND_PLAN_FILE`
+
+Absolute path to a manual IPv4 transparent bind plan. An empty path selects kernel table discovery when the first eligible transparent listener registers its steering rules. With Envoy, the worker that registers the listener runs discovery.
+
+**Default:** `""`
 
 ---
 
