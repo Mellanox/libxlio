@@ -74,6 +74,10 @@ public:
                                                         // specific TIR, caller is owner of the rule
 #endif /* DEFINED_UTLS */
 
+    // Install a NIC rule for this scope and destination. Return the handle to the caller,
+    // which stores it in the ring's shared entry. Return null if installation fails.
+    rfs_rule *create_listener_rule(const l4_rule_scope &scope, const sock_addr &key);
+
     uint32_t get_num_of_sinks() const { return m_n_sinks_list_entries; }
     virtual bool rx_dispatch_packet(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array) = 0;
     virtual void prepare_flow_spec_worker_thread_mode() = 0;
