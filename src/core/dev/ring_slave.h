@@ -8,6 +8,7 @@
 #define RING_SLAVE_H_
 
 #include "ring.h"
+#include "l4_rx_steering.h"
 #include <memory>
 #include "dev/net_device_table_mgr.h"
 #include "util/sock_addr.h"
@@ -206,11 +207,36 @@ inline bool operator==(flow_spec_4t_key_ipv6 const &key1, flow_spec_4t_key_ipv6 
 }
 
 struct counter_and_ibv_flows {
-    int counter;
+    // Number of active references to this hardware match. Each managed listener registration
+    // and each pending child holds one. An established 3T child keeps its reference.
+    // The ring destroys the hardware rule after the final release.
+    int counter = 0;
+
+    // Handle of the NIC rule shared by these references. The ring destroys the rule using this
+    // handle after the last listener or child releases its reference.
     rfs_rule *rfs_rule_holder = nullptr;
 };
 
-typedef std::unordered_map<sock_addr, struct counter_and_ibv_flows> rule_filter_map_t;
+// Each entry holds the hardware rule shared by attachments to one destination on this ring.
+// TCP listener registrations also keep the two map keys that a child needs on final release.
+struct shared_match {
+    // The filter uses the count to decide when to create or release the shared NIC rule.
+    // The handle identifies the rule while several sockets share it.
+    counter_and_ibv_flows m_rule;
+
+    // A TCP listener registration sets this pointer to the outer scope key. On final release,
+    // the ring uses it to find the inner map. Destination-only filters leave this pointer null.
+    const l4_rule_scope *m_scope_key = nullptr;
+
+    // A TCP listener registration sets this pointer to the destination key in the inner map.
+    // The key remains valid until the ring erases this entry. Destination-only filters keep
+    // their own destination key in rfs_rule_filter and leave this pointer null.
+    const sock_addr *m_destination_key = nullptr;
+};
+
+// Each destination map owns its entries. References to entries survive a rehash. UDP filters
+// use a destination map directly. TCP filters use one destination map for each ring scope.
+using shared_match_map = std::unordered_map<sock_addr, shared_match>;
 
 class ring_slave;
 
@@ -296,9 +322,36 @@ protected:
     // It means that for every MC group, even if we have sockets with different ports - only one
     // rule in the HW. So the hash map below keeps track of the number of sockets per rule so we
     // know when to call ibv_attach and ibv_detach
-    rule_filter_map_t m_l2_mc_ip_attach_map;
-    rule_filter_map_t m_tcp_dst_port_attach_map;
-    rule_filter_map_t m_udp_uc_dst_port_attach_map;
+    shared_match_map m_l2_mc_ip_attach_map;
+
+    // The outer key groups shared TCP rules on this ring by their hardware match scope.
+    // It contains the client IPv4 network and prefix length, the service prefix length,
+    // the worker's source-port mask and value, and the hardware priority. The value for one
+    // l4_rule_scope is a shared_match_map with every destination that shares these criteria.
+    // The key at this second level is a sock_addr. It contains the
+    // address family, the masked destination network and the TCP wire port. The address
+    // and port are in network byte order. Port zero matches all destination ports.
+    //
+    // A managed local bind accepts any client network. Its outer key uses a /32 destination
+    // prefix and local priority. Its inner key selects AF_INET, the local address and bound
+    // port. A plan entry supplies the two prefixes and uses fixed-port or all-port priority.
+    // Its inner key selects AF_INET, the masked service network and the wire port or zero.
+    //
+    // Each inner value is a shared_match. It holds one NIC rule and the number
+    // of registrations and children that still use that rule. A listener acquires
+    // one reference per registration and releases it on withdrawal. A pending child acquires
+    // its own reference to the match that admitted the SYN. In 3T mode the child keeps it
+    // through teardown. In 5T mode the child releases it after installing its exact rule.
+    // The last hardware reference destroys the NIC rule and erases its destination entry.
+    // The last listener withdrawal separately releases the wire-port claim on the device.
+    // The ring erases an empty listener scope. The default scope stays until ring destruction.
+    std::unordered_map<l4_rule_scope, shared_match_map> m_tcp_dst_port_attach_map;
+
+    // Ordinary TCP filters use the destination map in the default scope, including for IPv6.
+    // Keep the default scope even when its last destination is removed. Each filter can then
+    // keep a reference to this map for its lifetime. Listener registrations use other scopes.
+    shared_match_map &m_legacy_tcp_dst_port_attach_map;
+    shared_match_map m_udp_uc_dst_port_attach_map;
 
     multilock m_lock_ring_rx;
     mutable multilock m_lock_ring_tx;
@@ -315,7 +368,9 @@ protected:
     template <typename KEY4T, typename KEY2T, typename HDR> friend class steering_handler;
 
 private:
-    uint8_t padding[58] = {}; // make class size up to a whole cache line
+    // Fills the last cache line of the base class. The size check below requires the complete
+    // ring_slave object to occupy a whole number of 64-byte cache lines.
+    uint8_t padding[50] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");

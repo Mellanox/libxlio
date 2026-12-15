@@ -20,26 +20,26 @@
 class hw_queue_rx;
 class sockinfo;
 
-/*
- * Priority description:
- *  2 - 3T rules
- *  1 - 5T/4T rules
- *  0 - 5T TLS rules
- *
- * TLS rules must take over from TCP rules, but we want to keep the TCP rules in
- * shadow for socket reuse feature.
- */
+// The NIC gives a TLS receive rule priority over the associated TCP rule. The TCP rule
+// can remain installed for socket reuse after the TLS rule is removed.
 
 class rfs_rule_filter {
 public:
-    rfs_rule_filter(rule_filter_map_t &map, const sock_addr &key, flow_tuple &flow_tuple)
+    rfs_rule_filter(shared_match_map &map, const sock_addr &key, flow_tuple &flow_tuple)
         : m_map(map)
         , m_key(key)
         , m_flow_tuple(flow_tuple)
     {
     }
-    rule_filter_map_t &m_map;
+
+    // The ring owns this map. The filter looks up the shared hardware handle and count
+    // when a socket attaches or detaches.
+    shared_match_map &m_map;
+
+    // Destination used to find the rule in the ring map on each attach and detach.
     sock_addr m_key;
+
+    // Match tuple used to prepare the hardware rule shared by users of this filter.
     flow_tuple m_flow_tuple;
 };
 
@@ -81,31 +81,51 @@ public:
     virtual bool if_secondary_rule_needed() = 0;
 
 protected:
+    // Software flow that supplies the initial hardware match. A managed child starts with its
+    // exact wire endpoints so promotion can install a private NIC rule for this connection.
     flow_tuple m_flow_tuple;
     ring_slave *m_p_ring;
     ring_simple *m_p_ring_simple;
+
+    // Optional filter owned by this RFS. Legacy shared rules use it to find their count
+    // in the ring map. Managed TCP children keep this pointer null throughout their life.
     rfs_rule_filter *m_p_rule_filter;
+
+    // Primary NIC rule handle for this RFS. A listener builder transfers its handle to the
+    // ring's counted map. A promoted 5T child keeps its exact handle here.
     rfs_rule *m_rfs_flow = nullptr;
+
+    // Array of registered sockets for normal RFS dispatch. Promotion adds the managed child
+    // as a sink. During the handshake the child RFS sends packets to the admitting listener.
     sockinfo **m_sinks_list;
     uint32_t m_n_sinks_list_entries; // Number of actual sinks in the array (we shrink the array if
                                      // a sink is removed)
     uint32_t m_n_sinks_list_max_length;
-    uint32_t m_flow_tag_id; // Associated with this rule, set by attach_flow()
 
-    // Rule priority indicator: lower values denote higher priority.
-    // Priority levels:
-    // 0 – Reserved for hardware HW TLS RX flow rules
-    // 1 – Applied to 5-tuple rules
-    // 2 – Applied to 4-tuple rules
-    // 3 – Applied to 3-tuple rules
+    // Tag to program in the NIC rule. A direct socket tag allows the ring to bypass tuple
+    // lookup. Managed listener and child rules use software lookup for their packets.
+    uint32_t m_flow_tag_id;
+
+    // Lower numbers win when hardware rules overlap. TLS uses priority 0 and exact TCP
+    // children use 1. Managed listener rules take the priority from l4_shared_rule_priority.
+    // The default of 3 also serves ordinary unicast rules.
     uint16_t m_priority = 3U;
 
-    bool m_b_tmp_is_attached; // Only temporary, while ibcm calls attach_flow with no sinks...
+    // True when this RFS must account for an installed rule during detach or destruction.
+    // A listener builder clears it when the ring takes ownership of the handle.
+    bool m_b_tmp_is_attached;
 
+    // Header values the NIC compares under m_match_mask. For a managed listener these include
+    // the client and service networks, the worker partition value and the wire destination port.
     dpcp::match_params m_match_value;
+
+    // Bits of each header field that participate in the NIC comparison. A managed listener
+    // sets the IPv4 prefix masks, the source-port partition mask and the fixed or all-port mask.
     dpcp::match_params m_match_mask;
 
-    rfs_rule *m_rfs_rule_secondary = nullptr; // Second rule for odd number of xlio threads
+    // Optional second NIC handle for the legacy worker steering path. A managed listener
+    // gives each partition a separate counted entry and keeps both handles in the ring map.
+    rfs_rule *m_rfs_rule_secondary = nullptr;
 
     bool create_flow(); // Attach flow to all queues
     bool destroy_flow(rfs_rule **rule_extract); // Detach flow from all queues
@@ -117,9 +137,8 @@ protected:
 
 private:
     rfs(); // I don't want anyone to use the default constructor
-    inline void prepare_filter_attach(int &filter_counter,
-                                      rule_filter_map_t::iterator &filter_iter);
-    inline void filter_keep_attached(rule_filter_map_t::iterator &filter_iter);
+    inline void prepare_filter_attach(int &filter_counter, shared_match_map::iterator &filter_iter);
+    inline void filter_keep_attached(shared_match_map::iterator &filter_iter);
     inline void prepare_filter_detach(int &filter_counter, bool decrease_counter);
 };
 

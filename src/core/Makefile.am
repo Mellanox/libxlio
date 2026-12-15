@@ -76,6 +76,7 @@ libxlio_la_SOURCES := \
 	dev/hw_queue_tx.cpp \
 	dev/hw_queue_rx.cpp \
 	dev/gro_mgr.cpp \
+	dev/l4_rx_steering.h \
 	dev/rfs.cpp \
 	dev/rfs_uc.cpp \
 	dev/rfs_uc_tcp_gro.cpp \
