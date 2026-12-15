@@ -14,6 +14,7 @@
 #include "dev/cq_mgr_rx.h"
 #include "xlio_extra.h"
 #include <atomic>
+#include <mutex>
 #include <vector>
 
 #include "lwip/opt.h"
@@ -238,9 +239,13 @@ public:
     int bind(const sockaddr *__addr, socklen_t __addrlen) override;
     int listen(int backlog) override;
 
-    // Read the socket's cached IP_TRANSPARENT option. The listener uses it to select receive
-    // rules. Its children inherit the value and use it when they prepare the TCP reply path.
-    bool is_ip_transparent() const { return m_ip_transparent.load(std::memory_order_relaxed); }
+    // Read the cached IP_TRANSPARENT option under the socket lock. An application thread
+    // can change the option while another thread reads it for a socket query or a log.
+    bool is_ip_transparent()
+    {
+        std::lock_guard<decltype(m_tcp_con_lock)> guard(m_tcp_con_lock);
+        return m_ip_transparent;
+    }
 
     int accept(struct sockaddr *__addr, socklen_t *__addrlen) override;
     int accept4(struct sockaddr *__addr, socklen_t *__addrlen, int __flags) override;
@@ -725,7 +730,8 @@ private:
     // Cache the IPv4 IP_TRANSPARENT option. A listener with a kernel socket reads the option
     // when it installs its receive rules. Those rules determine which new connections it can
     // admit until it closes. A new child inherits the listener's cached option value.
-    std::atomic<bool> m_ip_transparent {false};
+    // The TCP connection lock protects reads and writes to this field.
+    bool m_ip_transparent = false;
 
     std::atomic<int32_t> m_snd_buf;
     uint32_t m_snd_buf_max;

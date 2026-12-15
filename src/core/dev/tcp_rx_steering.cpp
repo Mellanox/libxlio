@@ -16,6 +16,9 @@
 #include <algorithm>
 
 namespace {
+// All rings use this counter to assign registration IDs. Each ring holds its own receive lock,
+// so different rings can increment the counter at the same time. The atomic increment gives
+// each registration a unique ID.
 std::atomic<uint64_t> next_registration {1};
 } // namespace
 

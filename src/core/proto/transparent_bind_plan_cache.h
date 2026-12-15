@@ -33,7 +33,7 @@ public:
     // until a result is available. The pointer stays valid for the lifetime of this cache.
     const transparent_bind_plan *snapshot() const
     {
-        return m_published.load(std::memory_order_acquire);
+        return m_ready.load(std::memory_order_acquire) ? &m_plan : nullptr;
     }
 
     // Return the source selected at initialization. Callers can distinguish a manual file
@@ -53,8 +53,9 @@ private:
     // once. Listeners can read it for the lifetime of this cache.
     transparent_bind_plan m_plan;
 
-    // Pointer to the completed plan. A null pointer means no result is available. Reports can
-    // check it without starting a scan or waiting for one.
-    std::atomic<const transparent_bind_plan *> m_published {nullptr};
+    // The manual reader or the scanner sets this flag after it finishes writing m_plan.
+    // A reader that sees true can read the complete result, including any error details.
+    // While the flag is false, snapshot() returns immediately without reading m_plan.
+    std::atomic<bool> m_ready {false};
 };
 #endif

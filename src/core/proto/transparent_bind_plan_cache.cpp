@@ -371,7 +371,7 @@ transparent_bind_plan_cache::transparent_bind_plan_cache(bool enabled, const cha
         m_plan.m_listeners.clear();
         m_plan.m_status = transparent_bind_plan_status::failed;
     }
-    m_published.store(&m_plan, std::memory_order_release);
+    m_ready.store(true, std::memory_order_release);
 }
 
 const transparent_bind_plan *transparent_bind_plan_cache::get_plan(
@@ -401,7 +401,7 @@ const transparent_bind_plan *transparent_bind_plan_cache::get_plan(
             if (report) {
                 report(m_plan);
             }
-            m_published.store(&m_plan, std::memory_order_release);
+            m_ready.store(true, std::memory_order_release);
         });
     }
     return snapshot();

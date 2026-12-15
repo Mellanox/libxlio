@@ -13,44 +13,43 @@
 #include <stdexcept>
 
 namespace {
-// Constant initialization keeps startup independent of ELF C++ constructor order.
-std::once_flag init_once;
-std::atomic<transparent_bind_plan_cache *> process_cache {nullptr};
+// XLIO startup creates the cache before listeners can request a plan. Later calls to
+// xlio_init() reuse the cache so all listeners in the process see the same snapshot.
+transparent_bind_plan_cache *process_cache = nullptr;
 
 // xlio_exit prints the final report in the DSO's default-priority destructor. Release
 // the process snapshot afterwards, including in static builds and on an actual dlclose.
 void __attribute__((destructor(101))) release_transparent_bind_plan()
 {
-    delete process_cache.exchange(nullptr);
+    delete process_cache;
+    process_cache = nullptr;
 }
 } //namespace
 
 void init_transparent_bind_plan()
 {
-    std::call_once(init_once, [] {
-        const auto &config = safe_mce_sys();
-        try {
-            auto *cache = new transparent_bind_plan_cache(config.m_tcp_transparent_enable,
-                                                          config.m_transparent_bind_plan_file);
-            process_cache.store(cache, std::memory_order_release);
-            if (cache->source() == transparent_bind_plan_source::unreadable_file) {
-                vlog_printf(VLOG_WARNING, "Transparent bind plan %s: %s\n",
-                            config.m_transparent_bind_plan_file,
-                            cache->snapshot()->m_diagnostic.c_str());
-            }
-        } catch (const std::invalid_argument &err) {
-            vlog_printf(VLOG_ERROR, "Invalid transparent bind plan %s: %s\n",
-                        config.m_transparent_bind_plan_file, err.what());
-            std::exit(EXIT_FAILURE);
+    if (process_cache) {
+        return;
+    }
+    const auto &config = safe_mce_sys();
+    try {
+        process_cache = new transparent_bind_plan_cache(config.m_tcp_transparent_enable,
+                                                        config.m_transparent_bind_plan_file);
+        if (process_cache->source() == transparent_bind_plan_source::unreadable_file) {
+            vlog_printf(VLOG_WARNING, "Transparent bind plan %s: %s\n",
+                        config.m_transparent_bind_plan_file,
+                        process_cache->snapshot()->m_diagnostic.c_str());
         }
-    });
+    } catch (const std::invalid_argument &err) {
+        vlog_printf(VLOG_ERROR, "Invalid transparent bind plan %s: %s\n",
+                    config.m_transparent_bind_plan_file, err.what());
+        std::exit(EXIT_FAILURE);
+    }
 }
 
 const transparent_bind_plan *get_transparent_bind_plan()
 {
-    init_transparent_bind_plan();
-    auto *cache = process_cache.load(std::memory_order_acquire);
-    return cache->get_plan(
+    return process_cache->get_plan(
         [] { return discover_transparent_bind_plan(); },
         [](const transparent_bind_plan &plan) {
             const auto level = plan.m_scan_error                          ? VLOG_ERROR
@@ -82,6 +81,5 @@ const transparent_bind_plan *get_transparent_bind_plan()
 
 const transparent_bind_plan *peek_transparent_bind_plan()
 {
-    auto *cache = process_cache.load(std::memory_order_acquire);
-    return cache ? cache->snapshot() : nullptr;
+    return process_cache ? process_cache->snapshot() : nullptr;
 }

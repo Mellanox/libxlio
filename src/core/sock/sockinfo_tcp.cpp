@@ -1886,7 +1886,7 @@ send_iov:
     }
     if (unlikely(g_vlogger_level >= VLOG_DEBUG) && ret >= 0 && seg &&
         (TCPH_FLAGS(seg->tcphdr) & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
-        p_si_tcp->is_ip_transparent()) {
+        p_si_tcp->m_ip_transparent) {
         vlog_printf(VLOG_DEBUG, "ip-transparent syn-ack local=%s peer=%s fd=%d\n",
                     p_si_tcp->m_bound.to_str_ip_port(true).c_str(),
                     p_si_tcp->m_connected.to_str_ip_port(true).c_str(), p_si_tcp->m_fd);
@@ -1957,7 +1957,7 @@ void sockinfo_tcp::tcp_state_observer(void *pcb_container, enum tcp_state new_st
     sockinfo_tcp *p_si_tcp = (sockinfo_tcp *)pcb_container;
     IF_STATS_O(p_si_tcp, p_si_tcp->m_p_socket_stats->tcp_state = new_state);
     if (unlikely(g_vlogger_level >= VLOG_DEBUG) && new_state == TIME_WAIT &&
-        p_si_tcp->is_incoming() && p_si_tcp->is_ip_transparent()) {
+        p_si_tcp->is_incoming() && p_si_tcp->m_ip_transparent) {
         vlog_printf(VLOG_DEBUG, "capture-timewait client=%s original=%s fd=%d\n",
                     p_si_tcp->m_connected.to_str_ip_port(true).c_str(),
                     p_si_tcp->m_bound.to_str_ip_port(true).c_str(), p_si_tcp->m_fd);
@@ -2000,7 +2000,7 @@ uint16_t sockinfo_tcp::get_route_mtu(struct tcp_pcb *pcb)
     sa_family_t family = pcb->is_ipv6 ? AF_INET6 : AF_INET;
     const auto &local = reinterpret_cast<const ip_address &>(pcb->local_ip);
     const auto &remote = reinterpret_cast<const ip_address &>(pcb->remote_ip);
-    const bool transparent_reply = tcp_sock->is_incoming() && tcp_sock->is_ip_transparent();
+    const bool transparent_reply = tcp_sock->is_incoming() && tcp_sock->m_ip_transparent;
     route_rule_table_key rule_key(transparent_reply ? remote : local,
                                   transparent_reply ? local : remote, family, pcb->tos);
     if (g_p_route_table_mgr->route_resolve(rule_key, res)) {
@@ -3606,9 +3606,9 @@ bool sockinfo_tcp::refresh_ip_transparent()
         if (rc < 0) {
             return false;
         }
-        m_ip_transparent.store(enabled != 0, std::memory_order_relaxed);
+        m_ip_transparent = enabled != 0;
     }
-    return is_ip_transparent();
+    return m_ip_transparent;
 }
 
 bool sockinfo_tcp::supports_tcp_registration(sa_family_t family)
@@ -3920,7 +3920,7 @@ int sockinfo_tcp::install_listen_rules(int orig_backlog)
         start_sockinfo_tcp_listen_objects();
         success = wait_for_listen_rss_children_ready();
     } else {
-        success = attach_tcp_listen_rules(m_family == AF_INET && is_ip_transparent());
+        success = attach_tcp_listen_rules(m_family == AF_INET && m_ip_transparent);
     }
 
     if (m_state != SOCKINFO_OPENED) {
@@ -4246,8 +4246,7 @@ sockinfo_tcp *sockinfo_tcp::accept_clone()
 
     si->m_parent = this;
     si->m_b_incoming = true;
-    si->m_ip_transparent.store(m_ip_transparent.load(std::memory_order_relaxed),
-                               std::memory_order_relaxed);
+    si->m_ip_transparent = m_ip_transparent;
 
     si->m_sock_state = TCP_SOCK_BOUND;
     si->setPassthrough(false);
@@ -4480,7 +4479,7 @@ err_t sockinfo_tcp::accept_lwip_cb(void *arg, struct tcp_pcb *child_pcb, err_t e
         new_sock->m_b_attached = attached;
     }
 
-    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && new_sock->is_ip_transparent()) {
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && new_sock->m_ip_transparent) {
         vlog_printf(VLOG_DEBUG, "ip-transparent accepted local=%s peer=%s fd=%d\n",
                     new_sock->m_bound.to_str_ip_port(true).c_str(),
                     new_sock->m_connected.to_str_ip_port(true).c_str(), new_sock->m_fd);
@@ -5374,7 +5373,7 @@ int sockinfo_tcp::tcp_setsockopt(int __level, int __optname, __const void *__opt
             socklen_t len = sizeof(enabled);
             ret = SYSCALL(getsockopt, fd, __level, __optname, &enabled, &len);
             if (ret == 0) {
-                m_ip_transparent.store(enabled != 0, std::memory_order_relaxed);
+                m_ip_transparent = enabled != 0;
             }
         }
         if (shadowless) {
