@@ -319,6 +319,10 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
                     steering_index = tcp_si->get_listen_context()->get_steering_index();
                 }
 
+                // Flow-based attachment delivers packets through the sink list. It does
+                // not use a listener registration. Use the 3.80 GRO object so an ordinary
+                // TCP flow stores only the fields it needs and skips registration checks
+                // when it receives a packet.
                 if (safe_mce_sys().gro_streams_max) {
                     p_tmp_rfs = new (std::nothrow) rfs_uc_tcp_gro(
                         &flow_spec_5t, &m_ring, dst_port_filter, flow_tag_id, steering_index);

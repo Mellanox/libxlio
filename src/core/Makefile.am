@@ -79,9 +79,10 @@ libxlio_la_SOURCES := \
 	dev/l4_wire_port_claims.h \
 	dev/l4_wire_port_claims.cpp \
 	dev/l4_rx_steering.h \
+	dev/rfs_uc_tcp_gro.cpp \
+	dev/rfs_uc_tcp_gro.h \
 	dev/rfs.cpp \
 	dev/rfs_uc.cpp \
-	dev/rfs_uc_tcp_gro.cpp \
 	dev/rfs_mc.cpp \
 	dev/rfs_rule.cpp \
 	dev/time_converter.cpp \
@@ -243,7 +244,6 @@ libxlio_la_SOURCES := \
 	dev/rfs.h \
 	dev/rfs_mc.h \
 	dev/rfs_uc.h \
-	dev/rfs_uc_tcp_gro.h \
 	dev/rfs_rule.h \
 	dev/src_addr_selector.h \
 	dev/ring.h \
