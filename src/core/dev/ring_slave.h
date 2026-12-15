@@ -8,8 +8,9 @@
 #define RING_SLAVE_H_
 
 #include "ring.h"
-#include "l4_rx_steering.h"
+#include "tcp_rx_steering.h"
 #include <memory>
+#include <unordered_set>
 #include "dev/net_device_table_mgr.h"
 #include "util/sock_addr.h"
 
@@ -267,6 +268,11 @@ private:
     typedef std::unordered_map<KEY4T, rfs *> flow_spec_4t_map;
     typedef std::unordered_map<KEY2T, rfs *> flow_spec_2t_map;
 
+    friend class ring_slave;
+
+    // Maps TCP wire endpoints to their receive flow steering objects on this ring. Receive
+    // first looks up the exact client and service endpoints. For an IPv4 listener it then
+    // tries the local endpoint, the wildcard address with the wire port, and the all-port key.
     flow_spec_4t_map m_flow_tcp_map;
     flow_spec_4t_map m_flow_udp_uc_map;
     flow_spec_2t_map m_flow_udp_mc_map;
@@ -292,6 +298,40 @@ public:
     virtual bool is_up() = 0;
     virtual void inc_tx_retransmissions_stats(ring_user_id_t id) override;
     bool rx_process_buffer(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
+
+    // Install local rules for each receive address and additional rules on the selected devices.
+    // Append successful attachments so the socket can remove them. Return false on failure
+    // and clear local_ok if installation failed for a local bind.
+    bool attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
+                             const std::vector<l4_rx_interface> &interfaces, bool ip_transparent,
+                             bool &local_ok, std::vector<flow_tuple_with_local_if> &attached);
+
+    // Acquire one registration reference for this scope and destination. Create the NIC rule
+    // on first use and claim the wire port for an additional rule. On success, return its
+    // count and handle through record. The caller holds the receive lock.
+    bool acquire_listener_match(rfs &builder, const sock_addr &bound, const l4_rule_scope &scope,
+                                const sock_addr &destination, counter_and_ibv_flows *&record);
+
+    // Look for a listener at the local address and port, at the wildcard address and port,
+    // then at the all-port key. Return the receive callback result when a registration matches.
+    bool dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready);
+
+
+    // Check that the original listener registration is still installed on this ring.
+    // Callers hold the receive lock from this check through the admission decision.
+    bool has_tcp_registration(uint64_t registration) const;
+
+    // Remove one listener registration from the active set. Release its wire-port
+    // claim and its hardware reference. Other users can continue to hold the match.
+    void withdraw_tcp_registration(const tcp_syn_admission &registration);
+
+    // Drop one hardware reference under the receive lock. The final release removes
+    // the NIC rule and erases the match. The caller must then discard its pointer.
+    void release_listener_match(shared_match &match);
+
+    // Delete the NIC rule and decrease the receive steering rule count for this ring.
+    // Call this after the last reference or when undoing a new installation.
+    void destroy_listener_rule(rfs_rule *rule);
     virtual void inc_cq_moderation_stats() = 0;
 
     virtual bool attach_flow(flow_tuple &flow_spec_5t, sockinfo *sink,
@@ -354,6 +394,11 @@ protected:
     // Keep the default scope even when its last destination is removed. Each filter can then
     // keep a reference to this map for its lifetime. Listener registrations use other scopes.
     shared_match_map &m_legacy_tcp_dst_port_attach_map;
+
+    // Each ID identifies one listener registration that can still admit a SYN on this
+    // ring. Withdrawal removes the ID even if a child keeps the hardware rule alive.
+    // A replacement listener receives a new ID even when it uses the same match.
+    std::unordered_set<uint64_t> m_active_registration_ids;
     shared_match_map m_udp_uc_dst_port_attach_map;
 
     multilock m_lock_ring_rx;
@@ -377,7 +422,7 @@ protected:
 private:
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
-    uint8_t padding[42] = {};
+    uint8_t padding[50] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");

@@ -10,6 +10,7 @@
 #include "proto/ip_frag.h"
 #include "dev/rfs_mc.h"
 #include "dev/rfs_uc_tcp_gro.h"
+#include "dev/rfs_tcp_shared.h"
 #include "sock/fd_collection.h"
 #include "sock/sockinfo_tcp.h"
 #include "proto/tls.h"
@@ -277,6 +278,12 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
     } else if (flow_spec_5t.is_tcp()) {
         KEY4T rfs_key(flow_spec_5t.get_dst_ip(), flow_spec_5t.get_src_ip(),
                       flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
+        auto itr = m_flow_tcp_map.find(rfs_key);
+        if (itr != m_flow_tcp_map.end() && dynamic_cast<rfs_tcp_shared *>(itr->second)) {
+            // Managed entries own their sinks and reference counts through registrations.
+            // A legacy attachment may never append a second, untracked base-class sink.
+            return false;
+        }
         sock_addr rule_key(flow_spec_5t.get_family(), &flow_spec_5t.get_dst_ip(),
                            flow_spec_5t.get_dst_port());
         rfs_rule_filter *dst_port_filter = nullptr;
@@ -296,7 +303,6 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
             flow_tag_id = FLOW_TAG_MASK;
         }
 
-        auto itr = m_flow_tcp_map.find(rfs_key);
         if (itr == end(m_flow_tcp_map)) {
             // It means that no rfs object exists so I need to create a new one and insert it to
             // the flow map
@@ -526,6 +532,36 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
 {
     std::lock_guard<decltype(m_lock_ring_rx)> lock(m_lock_ring_rx);
 
+    if (flow_spec_5t.is_tcp() && flow_spec_5t.get_family() == AF_INET) {
+        auto &map = m_steering_ipv4.m_flow_tcp_map;
+        flow_spec_4t_key_ipv4 key(flow_spec_5t.get_dst_ip(), flow_spec_5t.get_src_ip(),
+                                  flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
+        auto it = map.find(key);
+        if (it != map.end()) {
+            if (auto *listener = dynamic_cast<rfs_tcp_shared *>(it->second)) {
+                auto *logical = dynamic_cast<flow_tuple_with_local_if *>(&flow_spec_5t);
+                auto &regs = listener->m_registrations;
+                auto first =
+                    std::remove_if(regs.begin(), regs.end(), [&](const tcp_syn_admission &r) {
+                        if (r.m_listener != sink ||
+                            (logical && logical->get_local_if() != r.m_local_if)) {
+                            return false;
+                        }
+                        withdraw_tcp_registration(r);
+                        return true;
+                    });
+                if (first == regs.end()) {
+                    return false;
+                }
+                regs.erase(first, regs.end());
+                if (regs.empty()) {
+                    map.erase(it);
+                    delete listener;
+                }
+                return true;
+            }
+        }
+    }
     return (flow_spec_5t.get_family() == AF_INET
                 ? m_steering_ipv4.detach_flow(flow_spec_5t, sink, rule_extract)
                 : m_steering_ipv6.detach_flow(flow_spec_5t, sink, rule_extract));
