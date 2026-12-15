@@ -29,6 +29,10 @@ struct xlio_socket_attr;
 class poll_group;
 class sockinfo_tcp;
 
+// The ring supplies this record when it selects a listener for an incoming SYN.
+// The socket uses the record to attach the new child to the same ring and rule.
+struct tcp_syn_admission;
+
 #define BLOCK_THIS_RUN(blocking, flags) (blocking && !(flags & MSG_DONTWAIT))
 
 /**
@@ -278,6 +282,10 @@ public:
 
     void update_header_field(data_updater *updater) override;
     bool rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array) override;
+
+    // Deliver a received packet to the TCP stack. For a new SYN, pass the selected listener
+    // registration to the child setup callback. Other receive paths pass a null pointer.
+    bool rx_input_cb(mem_buf_desc_t *desc, void *ready, const tcp_syn_admission *admission);
     void abort_connection();
     void tcp_shutdown_rx();
 
@@ -492,12 +500,17 @@ private:
     // accept cb func
     static err_t accept_lwip_cb(void *arg, struct tcp_pcb *child_pcb, err_t err);
 
-    // Called when legal syn is received in order to remember the new active pcb which
-    // is already created by lwip, but no sockinfo instance is created yet at this stage
-    static err_t syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb);
+    // Prepare the new child to reply to the SYN. If the ring supplied an admission record,
+    // attach the pending child there before lwIP sends SYN-ACK. Record the child in the
+    // listener so later handshake packets reach its TCP control block.
+    static err_t syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                      const tcp_syn_admission *admission);
     static err_t syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb);
 
-    static err_t syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb);
+    // Reject a SYN after the listener stops accepting connections. Abort the pending child
+    // when it can send a reply, then close it without installing a receive rule.
+    static err_t syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb,
+                                           const tcp_syn_admission *admission);
 
     static err_t clone_conn_cb(void *arg, struct tcp_pcb **newpcb);
 
