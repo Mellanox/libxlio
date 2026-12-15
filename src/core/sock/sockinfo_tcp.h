@@ -14,6 +14,7 @@
 #include "dev/cq_mgr_rx.h"
 #include "xlio_extra.h"
 #include <atomic>
+#include <mutex>
 #include <vector>
 
 #include "lwip/opt.h"
@@ -226,6 +227,15 @@ public:
     }
     int bind(const sockaddr *__addr, socklen_t __addrlen) override;
     int listen(int backlog) override;
+
+    // Read the cached IP_TRANSPARENT option under the socket lock. An application thread
+    // can change the option while another thread reads it for a socket query or a log.
+    bool is_ip_transparent()
+    {
+        std::lock_guard<decltype(m_tcp_con_lock)> guard(m_tcp_con_lock);
+        return m_ip_transparent;
+    }
+
     int accept(struct sockaddr *__addr, socklen_t *__addrlen) override;
     int accept4(struct sockaddr *__addr, socklen_t *__addrlen, int __flags) override;
     int getsockname(sockaddr *__name, socklen_t *__namelen) override;
@@ -466,6 +476,10 @@ private:
     void tcp_timer(int64_t timer_now_us);
     bool poll_and_progress_rx();
     bool check_last_rx_poll_progress(unsigned int prev_sndbuf, bool all_drained);
+
+    // Read IP_TRANSPARENT from the kernel socket when one exists. A duplicate descriptor can
+    // change this option. Return the current setting, or false if the kernel read fails.
+    bool refresh_ip_transparent();
     bool prepare_listen_to_close();
     void remove_received_syn_socket(sockinfo_tcp *accepted);
     void accept_connection_xlio_socket(sockinfo_tcp *new_sock);
@@ -674,6 +688,13 @@ private:
     // Persistent receive shutdown, independent of consumed epoll notifications.
     // Queried under the epoll lock, where taking m_tcp_con_lock would invert locks.
     std::atomic<bool> m_rx_shutdown {false};
+
+    // Cache the IPv4 IP_TRANSPARENT option. A listener with a kernel socket reads the option
+    // when it installs its receive rules. Those rules determine which new connections it can
+    // admit until it closes. A new child inherits the listener's cached option value.
+    // The TCP connection lock protects reads and writes to this field.
+    bool m_ip_transparent = false;
+
     std::atomic<int32_t> m_snd_buf;
     uint32_t m_snd_buf_max;
     sockinfo_tcp *m_parent;
