@@ -74,6 +74,9 @@ public:
         {"/lib/modules/test/modules.builtin", ""},
         {"/proc/thread-self/net/ip_tables_names", "mangle\n"}};
 
+    // Error to return when opening a specific inventory path. All other paths use m_inventory.
+    std::map<std::string, int> m_open_errors;
+
     // Unread content of the inventory file currently open on the synthetic descriptor.
     std::string m_pending_file;
 
@@ -84,6 +87,11 @@ public:
     // Return ENOENT for a path that the test did not add.
     int open(const char *path, int) override
     {
+        auto failure = m_open_errors.find(path);
+        if (failure != m_open_errors.end()) {
+            errno = failure->second;
+            return -1;
+        }
         auto item = m_inventory.find(path);
         if (item == m_inventory.end()) {
             errno = ENOENT;
@@ -948,6 +956,7 @@ TEST(transparent_bind_plan_discovery, skips_backends_that_are_absent_from_invent
     for (const auto &names : {"", "filter\nnot_mangle\n"}) {
         nft_fixture kernel;
         kernel.m_inventory.erase("/sys/module/nf_tables");
+        kernel.m_inventory["/sys/module/iptable_mangle"] = "";
         kernel.m_inventory["/proc/thread-self/net/ip_tables_names"] = names;
         const auto plan = discover_transparent_bind_plan(kernel);
         EXPECT_EQ(transparent_bind_plan_status::complete, plan.m_status);
@@ -980,26 +989,41 @@ TEST(transparent_bind_plan_discovery, builtin_nft_is_detected_without_a_module_c
     ASSERT_EQ(1U, plan.entry_count()) << plan.m_diagnostic;
     EXPECT_EQ(2U, kernel.m_generations);
 }
-TEST(transparent_bind_plan_discovery, permission_denied_in_inventory_names_the_file)
+TEST(transparent_bind_plan_discovery, reads_loaded_legacy_module_when_proc_inventory_is_unreadable)
 {
-    // Simulate a permission failure while discovery checks which legacy tables exist.
-    // Other inventory files remain readable through the base fixture.
-    class denied_inventory : public table_fixture {
-        // Return EACCES for the list of legacy table names. Forward other requests so the
-        // test can identify the exact file that stopped discovery.
-        int open(const char *path, int flags) override
-        {
-            if (!strcmp(path, "/proc/thread-self/net/ip_tables_names")) {
-                errno = EACCES;
-                return -1;
-            }
-            return table_fixture::open(path, flags);
-        }
-    } kernel;
+    table_fixture kernel;
+    kernel.m_open_errors["/proc/thread-self/net/ip_tables_names"] = EACCES;
+    kernel.m_inventory["/sys/module/iptable_mangle"] = "";
+    kernel.append(443, 8443);
+    kernel.finish();
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.m_status) << plan.m_diagnostic;
+    EXPECT_TRUE(any_entry(plan, [](const auto &listener, const auto &entry) {
+        return listener.m_target_port == 8443 && entry.m_wire_port == 443;
+    }));
+    EXPECT_EQ(1U, kernel.m_legacy_sockets);
+}
+
+TEST(transparent_bind_plan_discovery, skips_absent_legacy_module_when_proc_inventory_is_unreadable)
+{
+    nft_fixture kernel;
+    kernel.m_open_errors["/proc/thread-self/net/ip_tables_names"] = EACCES;
+    kernel.add("prerouting", joined({dport(443), tproxy(8443)}));
+    const auto plan = discover_transparent_bind_plan(kernel);
+    ASSERT_EQ(transparent_bind_plan_status::complete, plan.m_status) << plan.m_diagnostic;
+    EXPECT_EQ(1U, plan.entry_count());
+    EXPECT_EQ(0U, kernel.m_legacy_sockets);
+}
+
+TEST(transparent_bind_plan_discovery, reports_unreadable_legacy_module_inventory)
+{
+    table_fixture kernel;
+    kernel.m_open_errors["/proc/thread-self/net/ip_tables_names"] = EACCES;
+    kernel.m_open_errors["/sys/module/iptable_mangle"] = EPERM;
     const auto plan = discover_transparent_bind_plan(kernel);
     EXPECT_EQ(transparent_bind_plan_status::denied, plan.m_status);
-    EXPECT_NE(std::string::npos, plan.m_diagnostic.find("/proc/thread-self/net/ip_tables_names"));
-    EXPECT_EQ(EACCES, plan.m_scan_error);
+    EXPECT_NE(std::string::npos, plan.m_diagnostic.find("/sys/module/iptable_mangle"));
+    EXPECT_EQ(EPERM, plan.m_scan_error);
     EXPECT_EQ(0U, kernel.m_legacy_sockets);
 }
 TEST(transparent_bind_plan_discovery, detects_nft_module_appearance_during_legacy_scan)

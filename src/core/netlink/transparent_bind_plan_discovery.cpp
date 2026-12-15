@@ -134,16 +134,26 @@ static bool read_inventory(kernel_table_api &api, const std::string &path, std::
     }
 }
 
-static bool nft_available(kernel_table_api &api)
+// Check the module directory without asking the kernel to load the module. Report errors
+// other than a missing directory so discovery cannot mistake a denied check for an absent module.
+static bool module_in_sysfs(kernel_table_api &api, const char *path)
 {
-    // A loaded module is visible in sysfs. A built-in backend may have no sysfs directory.
-    const int fd = api.open("/sys/module/nf_tables", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const int fd = api.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd >= 0) {
         api.close(fd);
         return true;
     }
     if (errno != ENOENT) {
-        throw read_error("opening /sys/module/nf_tables", errno);
+        throw read_error(std::string("opening ") + path, errno);
+    }
+    return false;
+}
+
+static bool nft_available(kernel_table_api &api)
+{
+    // A loaded module is visible in sysfs. A built-in backend may have no sysfs directory.
+    if (module_in_sysfs(api, "/sys/module/nf_tables")) {
+        return true;
     }
     std::string release;
     if (!read_inventory(api, "/proc/sys/kernel/osrelease", release)) {
@@ -166,11 +176,19 @@ static bool nft_available(kernel_table_api &api)
 
 static bool legacy_mangle_available(kernel_table_api &api)
 {
-    // GET_INFO can load iptable_mangle and instantiate a table in this namespace.
-    // Query it only if this thread's namespace already lists mangle as registered.
+    // Prefer the list for this network namespace. A readable list is authoritative even
+    // when another namespace has loaded the module.
     std::string names;
-    return read_inventory(api, "/proc/thread-self/net/ip_tables_names", names) &&
-        ("\n" + names + "\n").find("\nmangle\n") != std::string::npos;
+    try {
+        if (read_inventory(api, "/proc/thread-self/net/ip_tables_names", names)) {
+            return ("\n" + names + "\n").find("\nmangle\n") != std::string::npos;
+        }
+    } catch (const read_error &) {
+        // CAP_NET_ADMIN permits reading table rules, but procfs can still deny this file.
+    }
+    // Without the list, query the table only if sysfs shows the module. GET_INFO can then
+    // create an empty table here if the module was loaded for another namespace.
+    return module_in_sysfs(api, "/sys/module/iptable_mangle");
 }
 } //namespace transparent_bind_plan_discovery
 
