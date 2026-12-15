@@ -158,8 +158,16 @@ struct epoll_fd_rec {
 };
 
 struct net_device_resources_t {
+    // Device for one local receive address. The socket uses this device to reserve the ring
+    // and to return the reservation after its last user releases it.
     net_device_val *p_ndv;
+
+    // Ring reserved on this device. A pending child checks it against the ring that admitted
+    // the SYN before it registers its exact receive flow.
     ring *p_ring;
+
+    // Number of receive resource references this socket holds for the local address. Multiple
+    // flows can share one ring reservation. The last release returns the ring to the device.
     int refcnt;
 };
 
@@ -409,7 +417,11 @@ protected:
     void socket_stats_init();
     bool attach_receiver(flow_tuple_with_local_if &flow_key);
     bool detach_receiver(flow_tuple_with_local_if &flow_key, rfs_rule **rule_extract = nullptr);
-    net_device_resources_t *create_nd_resources(const ip_addr &ip_local);
+
+    // Reserve the receive device and ring for this local address, or reuse an existing
+    // reservation. A child can supply its listener's allocation key to select the same ring.
+    net_device_resources_t *create_nd_resources(
+        const ip_addr &ip_local, const resource_allocation_key *admitting_key = nullptr);
     bool destroy_nd_resources(const ip_addr &ip_local);
     void do_rings_migration_rx(resource_allocation_key &old_key);
     int set_ring_attr(xlio_ring_alloc_logic_attr *attr);
@@ -480,6 +492,9 @@ protected:
     bool m_b_blocking = true;
     bool m_b_rcvtstampns = false;
     bool m_skip_cq_poll_in_rx;
+
+    // Receive flow steering object associated with this socket. A managed child records its
+    // exact match here after promotion and clears it when it retires that same match.
     rfs *m_rfs_ptr = nullptr;
     socket_stats_t *m_p_socket_stats = nullptr;
     ring *m_p_rx_ring = nullptr; // used in TCP/UDP
@@ -526,10 +541,22 @@ protected:
     multilock m_lock_rcv;
     lock_mutex m_lock_snd;
     lock_mutex m_rx_migration_lock;
+
+    // Local socket endpoint returned by getsockname(). A listener keeps its bind endpoint.
+    // A passive child takes the service address and port from the incoming SYN.
     sock_addr m_bound;
+
+    // Peer endpoint. A passive child takes the client address and port from the incoming SYN
+    // and uses them for the reply path and for getpeername().
     sock_addr m_connected;
     ip_addr m_so_bindtodevice_ip;
+
+    // Receive device reservations indexed by local interface address. A transparent child
+    // reserves its ingress interface here even when the service address belongs elsewhere.
     rx_net_device_map_t m_rx_nd_map;
+
+    // Map each logical receive flow, including its local ingress address, to its ring. A
+    // listener uses the keys to detach its registrations. A child stores its exact wire tuple.
     rx_flow_map_t m_rx_flow_map;
     rx_ring_map_t m_rx_ring_map; // CQ map
     lock_mutex_recursive m_rx_ring_map_lock;
