@@ -9,7 +9,7 @@
 #include "ring_slave.h"
 #include "proto/ip_frag.h"
 #include "dev/rfs_mc.h"
-#include "dev/rfs_uc_tcp_gro.h"
+#include "dev/rfs_tcp_conn_gro.h"
 #include "dev/rfs_tcp_shared.h"
 #include "sock/fd_collection.h"
 #include "sock/sockinfo_tcp.h"
@@ -279,7 +279,9 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
         KEY4T rfs_key(flow_spec_5t.get_dst_ip(), flow_spec_5t.get_src_ip(),
                       flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto itr = m_flow_tcp_map.find(rfs_key);
-        if (itr != m_flow_tcp_map.end() && dynamic_cast<rfs_tcp_shared *>(itr->second)) {
+        if (itr != m_flow_tcp_map.end() &&
+            (dynamic_cast<rfs_tcp_shared *>(itr->second) ||
+             dynamic_cast<rfs_tcp_conn_gro *>(itr->second))) {
             // Managed entries own their sinks and reference counts through registrations.
             // A legacy attachment may never append a second, untracked base-class sink.
             return false;
@@ -538,6 +540,14 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
                                   flow_spec_5t.get_dst_port(), flow_spec_5t.get_src_port());
         auto it = map.find(key);
         if (it != map.end()) {
+            if (auto *child = dynamic_cast<rfs_tcp_conn_gro *>(it->second)) {
+                if (child->m_owner != sink) {
+                    return false;
+                }
+                map.erase(it);
+                child->retire();
+                return true;
+            }
             if (auto *listener = dynamic_cast<rfs_tcp_shared *>(it->second)) {
                 auto *logical = dynamic_cast<flow_tuple_with_local_if *>(&flow_spec_5t);
                 auto &regs = listener->m_registrations;

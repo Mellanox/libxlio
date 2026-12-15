@@ -33,6 +33,9 @@
 #include "proto/xlio_lwip.h"
 #include "proto/xlio_time.h"
 #include "core/lwip/tcp_rto.h"
+#include "core/dev/ring_simple.h"
+#include "core/dev/ring_slave.h"
+#include "core/dev/tcp_rx_steering.h"
 #include "proto/dst_entry_tcp.h"
 #include "iomux/io_mux_call.h"
 #include "sock-redirect.h"
@@ -3579,6 +3582,64 @@ bool sockinfo_tcp::refresh_ip_transparent()
     return m_ip_transparent;
 }
 
+bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
+{
+    flow_tuple_with_local_if flow(m_bound.get_ip_addr(), m_bound.get_in_port(),
+                                  m_connected.get_ip_addr(), m_connected.get_in_port(), PROTO_TCP,
+                                  AF_INET, admission.m_local_if);
+    ip_addr local(admission.m_local_if, AF_INET);
+    auto *resources =
+        create_nd_resources(local, admission.m_listener->m_ring_alloc_logic_rx.get_key());
+    if (!resources) {
+        admission.log_pending_attach_failure(flow, get_fd(), "device-reservation-failed");
+        return false;
+    }
+    bool inserted = false;
+    if (resources->p_ring == admission.m_ring) {
+        try {
+            inserted = m_rx_flow_map.emplace(flow, admission.m_ring).second;
+            if (!inserted) {
+                admission.log_pending_attach_failure(flow, get_fd(), "socket-flow-exists");
+            }
+        } catch (const std::bad_alloc &) {
+            admission.log_pending_attach_failure(flow, get_fd(), "socket-flow-map-allocation");
+        }
+    } else {
+        admission.log_pending_attach_failure(flow, get_fd(), "receive-ring-mismatch",
+                                             resources->p_ring);
+    }
+    if (inserted) {
+        unlock_rx_q();
+        bool ok = admission.m_ring->attach_tcp_pending(flow, this, admission);
+        lock_rx_q();
+        if (ok) {
+            m_ring_alloc_logic_rx.pin_ingress_ring();
+            return true;
+        }
+        m_rx_flow_map.erase(flow);
+    }
+    destroy_nd_resources(local);
+    return false;
+}
+
+bool sockinfo_tcp::promote_tcp_child(bool &found)
+{
+    found = !m_rx_flow_map.empty();
+    if (!found) {
+        return false;
+    }
+    const auto &entry = *m_rx_flow_map.begin();
+    auto *slave = dynamic_cast<ring_slave *>(entry.second);
+    if (!slave) {
+        return false;
+    }
+    flow_tuple flow = entry.first;
+    unlock_rx_q();
+    bool ok = slave->promote_tcp_child(flow, this);
+    lock_rx_q();
+    return ok;
+}
+
 int sockinfo_tcp::listen(int backlog)
 {
     si_tcp_logfuncall("");
@@ -4107,7 +4168,10 @@ void sockinfo_tcp::remove_received_syn_socket(sockinfo_tcp *accepted)
     sockinfo_tcp::create_flow_tuple_key_from_pcb(key, &(accepted->m_pcb));
 
     // The PCB should be removed from the listen socket list of awaiting PCBs.
-    if (!m_syn_received.erase(key)) {
+    auto found = m_syn_received.find(key);
+    if (found != m_syn_received.end() && found->second == &accepted->m_pcb) {
+        m_syn_received.erase(found);
+    } else {
         si_tcp_logwarn("Unable to find the established pcb in m_syn_received");
     }
 }
@@ -4180,13 +4244,21 @@ err_t sockinfo_tcp::accept_lwip_cb(void *arg, struct tcp_pcb *child_pcb, err_t e
         new_sock->m_conn_state = TCP_CONN_CONNECTED;
     }
 
-    /* if attach failed, we should continue getting traffic through the listen socket */
-    // todo register as 3-tuple rule for the case the listener is gone?
     if (!new_sock->m_b_attached) {
-        if (unlikely(!new_sock->attach_as_uc_receiver(role_t(NULL), true))) {
-            __log_dbg("Unable to attach uc receiver.");
+        bool managed = false;
+        bool attached = new_sock->promote_tcp_child(managed);
+        if (!managed) {
+            attached = new_sock->attach_as_uc_receiver(role_t(NULL), true);
         }
-        new_sock->m_b_attached = true;
+        if (!attached) {
+            __log_dbg("Unable to attach child receiver.");
+            if (managed) {
+                // lwIP aborts a failed promotion. Legacy receivers can still receive via their
+                // listener.
+                return ERR_RST;
+            }
+        }
+        new_sock->m_b_attached = attached;
     }
 
     if (unlikely(g_vlogger_level >= VLOG_DEBUG) && new_sock->m_ip_transparent) {
@@ -4410,7 +4482,7 @@ err_t sockinfo_tcp::syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb)
 }
 
 err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
-                                         const tcp_syn_admission *)
+                                         const tcp_syn_admission *admission)
 {
     sockinfo_tcp *listen_sock = (sockinfo_tcp *)((arg));
 
@@ -4436,6 +4508,27 @@ err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
     // Pass true for passive socket to skip the transport rules checking.
     bool is_new_offloaded =
         new_sock->m_p_connected_dst_entry && new_sock->prepare_dst_to_send(true);
+
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && admission && admission->m_additional) {
+        if (is_new_offloaded) {
+            auto *route = new_sock->m_p_connected_dst_entry;
+            vlog_printf(VLOG_DEBUG,
+                        "capture-route client=%s original=%s rx_ifindex=%d tx_ifindex=%d mtu=%d\n",
+                        new_sock->m_connected.to_str_ip_port(true).c_str(),
+                        new_sock->m_bound.to_str_ip_port(true).c_str(),
+                        admission->m_ring->get_if_index(), route->get_ring()->get_if_index(),
+                        route->get_route_mtu());
+        } else {
+            vlog_printf(VLOG_DEBUG, "capture-route-drop client=%s original=%s rx_ifindex=%d\n",
+                        new_sock->m_connected.to_str_ip_port(true).c_str(),
+                        new_sock->m_bound.to_str_ip_port(true).c_str(),
+                        admission->m_ring->get_if_index());
+        }
+    }
+
+    if (admission && is_new_offloaded) {
+        is_new_offloaded = new_sock->attach_tcp_pending(*admission);
+    }
 
     /* This can happen if there is no route back to the syn sender. So we just need to ignore it.
      * We set the state to close so we won't try to send fin when we don't have route.

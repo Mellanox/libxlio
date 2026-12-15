@@ -488,6 +488,15 @@ private:
     // Read IP_TRANSPARENT from the kernel socket when one exists. A duplicate descriptor can
     // change this option. Return the current setting, or false if the kernel read fails.
     bool refresh_ip_transparent();
+
+    // Reserve the ring that admitted the SYN and attach this child's exact wire tuple to it.
+    // Return false if the child cannot use that ring or the ring cannot install the entry.
+    bool attach_tcp_pending(const tcp_syn_admission &admission);
+
+    // Ask the ring to deliver packets for the pending connection to the established child.
+    // Set found when the socket already has a receive entry. The caller uses this flag to
+    // distinguish a failed promotion from a child that still needs flow-based attachment.
+    bool promote_tcp_child(bool &found);
     bool prepare_listen_to_close();
     void remove_received_syn_socket(sockinfo_tcp *accepted);
     void accept_connection_xlio_socket(sockinfo_tcp *new_sock);
@@ -710,7 +719,11 @@ private:
 
     std::atomic<int32_t> m_snd_buf;
     uint32_t m_snd_buf_max;
+
+    // Listener that owns this child's pending handshake. Accept clears the pointer before it
+    // queues the child. The established child releases its steering through its own receive flow.
     sockinfo_tcp *m_parent;
+
     // RSS has three levels: application listener -> RSS child listener -> incoming socket.
     // m_parent identifies the RSS child listener while the incoming handshake is pending;
     // it is cleared before the established socket is queued for accept. This separate
@@ -739,8 +752,9 @@ private:
         socklen_t m_peer_alen;
     */
 
-    // Relevant only for listen sockets: map connections in syn received state
-    // We need this map since for syn received connection no sockinfo is created yet!
+    // Map each incoming wire tuple to its child's PCB. The listener uses this map to send
+    // handshake packets to the correct child. Removal checks the PCB pointer so cleanup of an
+    // old connection cannot erase a newer connection that uses the same tuple.
     syn_received_map_t m_syn_received;
 
     /* pending connections */
@@ -776,6 +790,10 @@ private:
      */
     bool m_b_xlio_socket_dirty = false;
     uintptr_t m_xlio_socket_userdata = 0;
+
+    // Hardware rule returned by legacy steering when a socket detaches from a poll group.
+    // The socket deletes it after the group transition or during cleanup. A managed passive
+    // child releases its rule inside the ring and leaves this pointer empty.
     rfs_rule *m_p_rule_extracted = nullptr;
 
     // Ultra-API: When false, poll-group event/rx/comp callbacks are suppressed (Accepted child
