@@ -117,8 +117,13 @@ bool rfs_tcp_conn::promote()
 
 bool rfs_tcp_conn::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
 {
-    // TIME_WAIT reuse passes the original listener to lwIP. A withdrawn registration
-    // no longer holds that listener on this ring.
+    // A child in TIME_WAIT can receive a new SYN after the application closes its listener.
+    // The lwIP reuse callback would then use pcb->listen_sock to access the listener object.
+    // XLIO may already have deleted that object.
+    // Drop the SYN if the original registration is gone. This keeps the callback from using
+    // a dangling pointer. A replacement listener misses the SYN, so a client that reuses
+    // the same tuple can time out while the old child remains in TIME_WAIT.
+    // This is better than a seg fault.
     if (unlikely(packet->rx.tcp.p_tcp_h->syn) && m_owner && !m_pending_listener &&
         !m_p_ring->has_tcp_registration(m_registration_id)) {
         return false;
