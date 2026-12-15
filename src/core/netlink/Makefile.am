@@ -11,6 +11,9 @@ libnetlink_la_SOURCES = \
 	transparent_bind_plan_discovery.cpp \
 	transparent_bind_plan_policy.h \
 	transparent_bind_plan_policy.cpp \
+	transparent_bind_plan_ipt.h \
+	transparent_bind_plan_ipt.c \
+	transparent_bind_plan_legacy.cpp \
 	neigh_info.cpp \
 	route_info.cpp \
 	link_info.cpp \
