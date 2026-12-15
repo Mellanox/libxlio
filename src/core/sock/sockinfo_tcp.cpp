@@ -3639,12 +3639,17 @@ bool sockinfo_tcp::supports_tcp_registration(sa_family_t family)
         return false;
     }
 #endif
-    return safe_mce_sys().tcp_transparent_enable && family == AF_INET &&
+    return safe_mce_sys().m_tcp_transparent_enable && family == AF_INET &&
         !safe_mce_sys().tcp_2t_rules && !safe_mce_sys().worker_threads;
 }
 
 bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
 {
+    // Use flow-based attachment when this listener cannot use registrations. Also use it
+    // for an ordinary listener whose RX ring can migrate. Migration recreates each flow
+    // on the new ring from its tuple. An eligible transparent listener uses registrations
+    // even when migration is configured. This pins the listener and its children to their
+    // respective ingress rings.
     if (!supports_tcp_registration(m_bound.get_sa_family()) ||
         (!ip_transparent && m_ring_alloc_logic_rx.is_logic_support_migration())) {
         return attach_as_uc_receiver(ROLE_TCP_SERVER);
@@ -3717,7 +3722,7 @@ bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
         for (auto &t : targets) {
             if (!additional_ok) {
                 for (auto &iface : t.second) {
-                    iface.bind_additional = false;
+                    iface.m_bind_additional = false;
                 }
             }
             std::vector<flow_tuple_with_local_if> attached;
@@ -3792,18 +3797,18 @@ bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
 {
     flow_tuple_with_local_if flow(m_bound.get_ip_addr(), m_bound.get_in_port(),
                                   m_connected.get_ip_addr(), m_connected.get_in_port(), PROTO_TCP,
-                                  AF_INET, admission.local_if);
-    ip_addr local(admission.local_if, AF_INET);
+                                  AF_INET, admission.m_local_if);
+    ip_addr local(admission.m_local_if, AF_INET);
     auto *resources =
-        create_nd_resources(local, admission.listener->m_ring_alloc_logic_rx.get_key());
+        create_nd_resources(local, admission.m_listener->m_ring_alloc_logic_rx.get_key());
     if (!resources) {
         admission.log_pending_attach_failure(flow, get_fd(), "device-reservation-failed");
         return false;
     }
     bool inserted = false;
-    if (resources->p_ring == admission.ring) {
+    if (resources->p_ring == admission.m_ring) {
         try {
-            inserted = m_rx_flow_map.emplace(flow, admission.ring).second;
+            inserted = m_rx_flow_map.emplace(flow, admission.m_ring).second;
             if (!inserted) {
                 admission.log_pending_attach_failure(flow, get_fd(), "socket-flow-exists");
             }
@@ -3816,7 +3821,7 @@ bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
     }
     if (inserted) {
         unlock_rx_q();
-        bool ok = admission.ring->attach_tcp_pending(flow, this, admission);
+        bool ok = admission.m_ring->attach_tcp_pending(flow, this, admission);
         lock_rx_q();
         if (ok) {
             m_ring_alloc_logic_rx.pin_ingress_ring();
@@ -4769,20 +4774,20 @@ err_t sockinfo_tcp::syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
     bool is_new_offloaded =
         new_sock->m_p_connected_dst_entry && new_sock->prepare_dst_to_send(true);
 
-    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && admission && admission->additional) {
+    if (unlikely(g_vlogger_level >= VLOG_DEBUG) && admission && admission->m_additional) {
         if (is_new_offloaded) {
             auto *route = new_sock->m_p_connected_dst_entry;
             vlog_printf(VLOG_DEBUG,
                         "capture-route client=%s original=%s rx_ifindex=%d tx_ifindex=%d mtu=%d\n",
                         new_sock->m_connected.to_str_ip_port(true).c_str(),
                         new_sock->m_bound.to_str_ip_port(true).c_str(),
-                        admission->ring->get_if_index(), route->get_ring()->get_if_index(),
+                        admission->m_ring->get_if_index(), route->get_ring()->get_if_index(),
                         route->get_route_mtu());
         } else {
             vlog_printf(VLOG_DEBUG, "capture-route-drop client=%s original=%s rx_ifindex=%d\n",
                         new_sock->m_connected.to_str_ip_port(true).c_str(),
                         new_sock->m_bound.to_str_ip_port(true).c_str(),
-                        admission->ring->get_if_index());
+                        admission->m_ring->get_if_index());
         }
     }
 

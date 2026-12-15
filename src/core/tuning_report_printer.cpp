@@ -292,7 +292,7 @@ bool tuning_report_has_errors()
 
 static void write_transparent_bind_plan(FILE *f)
 {
-    if (!safe_mce_sys().tcp_transparent_enable) {
+    if (!safe_mce_sys().m_tcp_transparent_enable) {
         fprintf(f, "\ntransparent_bind_plan_source: disabled\n");
         return;
     }
@@ -338,9 +338,9 @@ static void write_transparent_bind_plan(FILE *f)
             "transparent_bind_plan_admissions: %" PRIu64 "\n"
             "transparent_bind_plan_software_misses: %" PRIu64 "\n"
             "transparent_bind_plan_install_failures: %" PRIu64 "\n",
-            c.transparent_rules_installed.load(), c.transparent_registrations.load(),
-            c.transparent_admissions.load(), c.transparent_software_misses.load(),
-            c.transparent_install_failures.load());
+            c.m_transparent_rules_installed.load(), c.m_transparent_registrations.load(),
+            c.m_transparent_admissions.load(), c.m_transparent_software_misses.load(),
+            c.m_transparent_install_failures.load());
 }
 
 int generate_tuning_report(const char *file_path)

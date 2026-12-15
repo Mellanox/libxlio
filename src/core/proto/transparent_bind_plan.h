@@ -12,9 +12,12 @@
 #include <utility>
 #include <vector>
 
+// Record whether discovery completed, access was denied, a policy was unsupported, or a read
+// failed. An unsupported policy can still yield entries for packets with a known target.
 enum class transparent_bind_plan_status { complete, denied, unsupported, failed };
 const char *transparent_bind_plan_status_name(transparent_bind_plan_status status);
 
+// Identify the incoming packets that one listener can receive through a steering rule.
 // IPv4 addresses are in network byte order. Ports are in host byte order.
 struct transparent_bind_plan_entry {
     // Ingress interface on which the ring can install this entry. The value "*" permits any
@@ -54,6 +57,8 @@ struct transparent_bind_plan_listener {
     std::vector<transparent_bind_plan_entry> m_entries;
 };
 
+// Store the result of reading a manual plan or evaluating kernel firewall rules. Listeners
+// use the entries to request steering. Reports also use the status and diagnostic text.
 struct transparent_bind_plan {
     // Each record owns its target endpoint and its wire selectors. A wildcard-bound socket
     // can match several target addresses, so the ring checks every applicable listener.
@@ -73,12 +78,17 @@ struct transparent_bind_plan {
     // Check the completed plan before publication. On failure, throw std::invalid_argument with
     // the reason and the available entry locations.
     void validate() const;
-    // Count the selectors across all listeners for validation, scanner limits and reports.
+    // Sum the wire selectors across all listener records. An empty listener contributes zero
+    // to the scanner limit and to the count shown in reports.
     size_t entry_count() const;
-    // Serialize the effective entries in the format that the manual reader accepts.
+    // Serialize the listeners and their wire selectors as a version 1 manual plan. Preserve
+    // wildcard ports and network prefixes so the manual reader can use the exported entries.
     std::string to_json() const;
-    // The scanner reuses the record for this endpoint, or appends one on its first match.
+    // Find the record for this target address and port. Append an empty record on the first
+    // match so the scanner can group later selectors under the same endpoint.
     transparent_bind_plan_listener &listener_for(in_addr_t target_ip, uint16_t target_port);
+    // Check whether the target and wire selector apply to this bound socket. On success, set
+    // wire_port to the port for steering. A port-preserving target uses the bound port.
     bool match_wire_port(const transparent_bind_plan_listener &listener,
                          const transparent_bind_plan_entry &entry, in_addr_t bound_ip,
                          uint16_t bound_port, uint16_t &wire_port) const;

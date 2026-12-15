@@ -71,7 +71,8 @@ public:
                                                         // specific TIR, caller is owner of the rule
 #endif /* DEFINED_UTLS */
 
-    // The caller transfers an installed listener handle to the ring's counted entry.
+    // Install a NIC rule for this scope and destination. Return the handle to the caller,
+    // which stores it in the ring's shared entry. Return null if installation fails.
     rfs_rule *create_listener_rule(const l4_rule_scope &scope, const sock_addr &key);
     // Return the receive ring if this flow uses a simple ring. A GRO stream uses this
     // ring to reserve aggregation space, update statistics and return receive buffers.

@@ -53,6 +53,8 @@ void tcp_slowtmr(struct tcp_pcb *pcb, int64_t timer_now_us);
 void tcp_fasttmr(struct tcp_pcb *pcb);
 
 void L3_level_tcp_input(struct pbuf *p, struct tcp_pcb *pcb);
+/* Process TCP input with the listener registration that the ring selected for this SYN.
+ * Pass the record to the socket when creating the child. Other callers can pass NULL. */
 void L3_level_tcp_input_admitted(struct pbuf *p, struct tcp_pcb *pcb,
                                  const struct tcp_syn_admission *admission);
 

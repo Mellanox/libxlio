@@ -30,17 +30,17 @@ void init_transparent_bind_plan()
     std::call_once(init_once, [] {
         const auto &config = safe_mce_sys();
         try {
-            auto *cache = new transparent_bind_plan_cache(config.tcp_transparent_enable,
-                                                          config.transparent_bind_plan_file);
+            auto *cache = new transparent_bind_plan_cache(config.m_tcp_transparent_enable,
+                                                          config.m_transparent_bind_plan_file);
             process_cache.store(cache, std::memory_order_release);
             if (cache->source() == transparent_bind_plan_source::unreadable_file) {
                 vlog_printf(VLOG_WARNING, "Transparent bind plan %s: %s\n",
-                            config.transparent_bind_plan_file,
+                            config.m_transparent_bind_plan_file,
                             cache->snapshot()->m_diagnostic.c_str());
             }
         } catch (const std::invalid_argument &err) {
             vlog_printf(VLOG_ERROR, "Invalid transparent bind plan %s: %s\n",
-                        config.transparent_bind_plan_file, err.what());
+                        config.m_transparent_bind_plan_file, err.what());
             std::exit(EXIT_FAILURE);
         }
     });

@@ -415,6 +415,8 @@ protected:
     void socket_stats_init();
     bool attach_receiver(flow_tuple_with_local_if &flow_key);
     bool detach_receiver(flow_tuple_with_local_if &flow_key, rfs_rule **rule_extract = nullptr);
+    // Reserve the receive device and ring for this local address, or reuse an existing
+    // reservation. A child can supply its listener's allocation key to select the same ring.
     net_device_resources_t *create_nd_resources(
         const ip_addr &ip_local, const resource_allocation_key *admitting_key = nullptr);
     bool destroy_nd_resources(const ip_addr &ip_local);

@@ -70,7 +70,7 @@ bool l4_rx_device_selection::covered_by(const std::set<std::string> &devices) co
 
 void l4_rx_device_selection::report_failure(int fd, bool unsupported_ring)
 {
-    g_tuning_report_counters.transparent_install_failures.fetch_add(1, std::memory_order_relaxed);
+    g_tuning_report_counters.m_transparent_install_failures.fetch_add(1, std::memory_order_relaxed);
     if (unsupported_ring) {
         vlog_printf(VLOG_WARNING,
                     "Transparent bind plan needs simple receive rings for listener fd %d\n", fd);

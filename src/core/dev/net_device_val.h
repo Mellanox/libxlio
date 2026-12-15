@@ -150,7 +150,7 @@ class net_device_val {
 public:
     // All simple receive rings on this network device share this registry. It lets workers
     // share a transparent wire port and rejects a second bound endpoint for that port.
-    l4_wire_port_claims wire_port_claims;
+    l4_wire_port_claims m_wire_port_claims;
     enum state { DOWN, UP, RUNNING, INVALID };
     enum bond_type { NO_BOND, ACTIVE_BACKUP, LAG_8023ad };
     enum bond_xmit_hash_policy {

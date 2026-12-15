@@ -236,6 +236,8 @@ struct shared_match {
 // use a destination map directly. TCP filters use one destination map for each ring scope.
 using shared_match_map = std::unordered_map<sock_addr, shared_match>;
 
+// Track which bound endpoint uses each wire port. The ring must acquire a claim before
+// it publishes an additional listener registration. A conflicting claim stops registration.
 class l4_wire_port_claims;
 class ring_slave;
 
@@ -292,14 +294,26 @@ public:
     virtual bool is_up() = 0;
     virtual void inc_tx_retransmissions_stats(ring_user_id_t id) override;
     bool rx_process_buffer(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
+    // Install local rules for each receive address and additional rules on the selected devices.
+    // Append successful attachments so the socket can remove them. Return false on failure
+    // and clear local_ok if installation failed for a local bind.
     bool attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                              const std::vector<l4_rx_interface> &interfaces, bool ip_transparent,
                              bool &local_ok, std::vector<flow_tuple_with_local_if> &attached);
+    // Acquire one registration reference for this scope and destination. Create the NIC rule
+    // on first use and claim the wire port for an additional rule. On success, return its
+    // count and handle through record. The caller holds the receive lock.
     bool acquire_listener_match(rfs &builder, const sock_addr &bound, const l4_rule_scope &scope,
                                 const sock_addr &destination, counter_and_ibv_flows *&record);
+    // Look for a listener at the local address and port, at the wildcard address and port,
+    // then at the all-port key. Return the receive callback result when a registration matches.
     bool dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready);
+    // Publish the pending child under its exact wire tuple and hold the rule that admitted
+    // its SYN. Fail if the registration was withdrawn or the tuple already has an owner.
     bool attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
                             const tcp_syn_admission &admission);
+    // Find the pending child by its exact wire tuple and verify that this socket owns it.
+    // Return true when the flow can deliver established packets to the child.
     bool promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child);
     // Check that the original listener registration is still installed on this ring.
     // Callers hold the receive lock from this check through the admission decision.
@@ -310,6 +324,8 @@ public:
     // Drop one hardware reference under the receive lock. The final release removes
     // the NIC rule and erases the match. The caller must then discard its pointer.
     void release_listener_match(shared_match &match);
+    // Delete the NIC rule and decrease the receive steering rule count for this ring.
+    // Call this after the last reference or when undoing a new installation.
     void destroy_listener_rule(rfs_rule *rule);
     virtual void inc_cq_moderation_stats() = 0;
 

@@ -16,19 +16,19 @@ struct tuning_report_counters_t {
     std::atomic<uint32_t> tcp_timer_consecutive_skips_max {0};
     // Count each additional listener hardware rule when its first registration acquires it.
     // The report keeps the total after a ring removes a rule. Reuse of a live rule adds nothing.
-    std::atomic<uint64_t> transparent_rules_installed {0};
+    std::atomic<uint64_t> m_transparent_rules_installed {0};
     // Count successful additional listener registrations across rings and worker partitions.
     // Two registrations that share one physical rule each contribute to this total.
-    std::atomic<uint64_t> transparent_registrations {0};
+    std::atomic<uint64_t> m_transparent_registrations {0};
     // Count pending children that acquire an exact receive entry through an additional rule.
     // This records admission of the SYN. The client can still fail to complete the handshake.
-    std::atomic<uint64_t> transparent_admissions {0};
+    std::atomic<uint64_t> m_transparent_admissions {0};
     // Count packets for which the ring examined an additional listener entry and found no
     // matching registration. A successful lookup at a later candidate avoids this increment.
-    std::atomic<uint64_t> transparent_software_misses {0};
+    std::atomic<uint64_t> m_transparent_software_misses {0};
     // Count listener attach attempts that cannot install all requested additional steering.
     // This includes an unsupported ring type. One attempt can involve several hardware rules.
-    std::atomic<uint64_t> transparent_install_failures {0};
+    std::atomic<uint64_t> m_transparent_install_failures {0};
 };
 
 extern tuning_report_counters_t g_tuning_report_counters;

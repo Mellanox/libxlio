@@ -10,21 +10,21 @@
 
 rfs_tcp_conn::rfs_tcp_conn(flow_tuple &flow, shared_match &match,
                            const tcp_syn_admission &admission, sockinfo_tcp *child)
-    : rfs_uc(&flow, admission.ring, nullptr, FLOW_TAG_MASK)
-    , m_additional(admission.additional)
-    , owner(child)
-    , m_pending_listener(admission.listener)
+    : rfs_uc(&flow, admission.m_ring, nullptr, FLOW_TAG_MASK)
+    , m_additional(admission.m_additional)
+    , m_owner(child)
+    , m_pending_listener(admission.m_listener)
     , m_shared_match(&match)
-    , m_registration_id(admission.registration)
-    , m_worker(admission.worker)
+    , m_registration_id(admission.m_registration)
+    , m_worker(admission.m_worker)
 {
-    if (admission.additional) {
+    if (admission.m_additional) {
         vlog_printf(VLOG_DEBUG,
                     "capture-syn client=%s original=%s registration=%lu ifindex=%d "
                     "worker=%d rx_queue=%p\n",
                     tcp_rx_log::peer(flow).c_str(), tcp_rx_log::service(flow).c_str(),
-                    admission.registration, admission.ring->get_if_index(), admission.worker,
-                    static_cast<ring_simple *>(admission.ring)->get_hw_rx_queue());
+                    admission.m_registration, admission.m_ring->get_if_index(), admission.m_worker,
+                    static_cast<ring_simple *>(admission.m_ring)->get_hw_rx_queue());
     }
     // Acquire the reference after all constructor work that can throw. Destruction
     // balances this increment even when the ring cannot publish the exact tuple.
@@ -34,7 +34,7 @@ rfs_tcp_conn::rfs_tcp_conn(flow_tuple &flow, shared_match &match,
 rfs_tcp_conn *rfs_tcp_conn::registered_child(rfs *flow)
 {
     auto *connection = dynamic_cast<rfs_tcp_conn *>(flow);
-    return connection && connection->owner ? connection : nullptr;
+    return connection && connection->m_owner ? connection : nullptr;
 }
 
 void rfs_tcp_conn::log_exact(const char *action) const
@@ -53,8 +53,8 @@ void rfs_tcp_conn::log_exact(const char *action) const
 
 void rfs_tcp_conn::retire()
 {
-    if (owner && owner->get_rfs_ptr() == this) {
-        owner->set_rfs_ptr(nullptr);
+    if (m_owner && m_owner->get_rfs_ptr() == this) {
+        m_owner->set_rfs_ptr(nullptr);
     }
     release_gro();
     release_dispatch();
@@ -82,7 +82,7 @@ bool rfs_tcp_conn::promote()
     if (!m_pending_listener) {
         return true;
     }
-    if (!add_sink(owner)) {
+    if (!add_sink(m_owner)) {
         return false;
     }
     if (!safe_mce_sys().tcp_3t_rules) {
@@ -94,7 +94,7 @@ bool rfs_tcp_conn::promote()
             created = m_rfs_flow != nullptr;
         }
         if (!created) {
-            del_sink(owner);
+            del_sink(m_owner);
             return false;
         }
         m_p_ring->release_listener_match(*m_shared_match);
@@ -102,13 +102,13 @@ bool rfs_tcp_conn::promote()
         log_exact("install");
     }
     m_pending_listener = nullptr;
-    owner->set_rfs_ptr(this);
+    m_owner->set_rfs_ptr(this);
     if (m_additional) {
         vlog_printf(VLOG_DEBUG,
                     "capture-promote client=%s original=%s registration=%lu fd=%d "
                     "worker=%d rx_queue=%p steering=%s\n",
                     tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), m_registration_id, owner->get_fd(),
+                    tcp_rx_log::service(m_flow_tuple).c_str(), m_registration_id, m_owner->get_fd(),
                     m_worker, static_cast<ring_simple *>(m_p_ring)->get_hw_rx_queue(),
                     m_shared_match ? "3t" : "5t");
     }
@@ -119,14 +119,14 @@ bool rfs_tcp_conn::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
 {
     // TIME_WAIT reuse passes the original listener to lwIP. A withdrawn registration
     // no longer holds that listener on this ring.
-    if (unlikely(packet->rx.tcp.p_tcp_h->syn) && owner && !m_pending_listener &&
+    if (unlikely(packet->rx.tcp.p_tcp_h->syn) && m_owner && !m_pending_listener &&
         !m_p_ring->has_tcp_registration(m_registration_id)) {
         return false;
     }
-    if (m_additional && owner && !m_pending_listener && packet->rx.sz_payload) {
+    if (m_additional && m_owner && !m_pending_listener && packet->rx.sz_payload) {
         vlog_printf(VLOG_DEBUG, "capture-rx client=%s original=%s fd=%d bytes=%zu\n",
                     tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), owner->get_fd(),
+                    tcp_rx_log::service(m_flow_tuple).c_str(), m_owner->get_fd(),
                     static_cast<size_t>(packet->rx.sz_payload));
     }
     retain_dispatch();

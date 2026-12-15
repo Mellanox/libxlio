@@ -313,13 +313,15 @@ static void init_ack_test_pcb(tcp_pcb &pcb, u32_t &received)
 TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
 {
     register_noop_free_hooks();
+    // Keep the child PCB and the admission pointer available after the listener callbacks
+    // return. The test uses both to check the result of processing one SYN.
     struct observation {
         // The clone callback gives lwIP this PCB. The test reads its ports and state after
         // injecting the SYN and checks that the listener kept its own port.
-        tcp_pcb child {};
+        tcp_pcb m_child {};
         // The SYN callback saves the admission pointer it received. The test compares it with
         // the pointer passed into the receive path for this packet.
-        const tcp_syn_admission *selected = nullptr;
+        const tcp_syn_admission *m_selected = nullptr;
     } seen;
     tcp_pcb listener {};
     tcp_syn_admission admission {};
@@ -327,11 +329,11 @@ TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
     listener.local_port = 15001;
     listener.callback_arg = &seen;
     listener.clone_conn = [](void *arg, tcp_pcb **pcb) -> err_t {
-        *pcb = &static_cast<observation *>(arg)->child;
+        *pcb = &static_cast<observation *>(arg)->m_child;
         return ERR_OK;
     };
     listener.syn_handled_cb = [](void *arg, tcp_pcb *, const tcp_syn_admission *match) -> err_t {
-        static_cast<observation *>(arg)->selected = match;
+        static_cast<observation *>(arg)->m_selected = match;
         return ERR_ABRT;
     };
 
@@ -339,10 +341,10 @@ TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
     inject_ack(listener, packet, 0, 1000, 65535, TCP_SYN, &admission);
 
     EXPECT_EQ(15001, listener.local_port);
-    EXPECT_EQ(50002, seen.child.local_port);
-    EXPECT_EQ(50001, seen.child.remote_port);
-    EXPECT_EQ(SYN_RCVD, get_tcp_state(&seen.child));
-    EXPECT_EQ(&admission, seen.selected);
+    EXPECT_EQ(50002, seen.m_child.local_port);
+    EXPECT_EQ(50001, seen.m_child.remote_port);
+    EXPECT_EQ(SYN_RCVD, get_tcp_state(&seen.m_child));
+    EXPECT_EQ(&admission, seen.m_selected);
 }
 
 TEST(tcp_in, eligible_time_wait_syn_reuses_closed_child_and_sends_syn_ack)

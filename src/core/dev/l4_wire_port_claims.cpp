@@ -14,15 +14,15 @@ bool l4_wire_port_claims::acquire(in_port_t wire_port, const sock_addr &bound, i
         m_ports.emplace(wire_port, claim {bound, 1});
         return true;
     }
-    if (!(it->second.bound == bound)) {
+    if (!(it->second.m_bound == bound)) {
         vlog_printf(VLOG_WARNING,
                     "Conflicting Transparent bind plan owners on ifindex=%d port=%u owner=%s "
                     "requested=%s\n",
-                    ifindex, ntohs(wire_port), it->second.bound.to_str_ip_port(true).c_str(),
+                    ifindex, ntohs(wire_port), it->second.m_bound.to_str_ip_port(true).c_str(),
                     bound.to_str_ip_port(true).c_str());
         return false;
     }
-    ++it->second.registrations;
+    ++it->second.m_registrations;
     return true;
 }
 
@@ -34,7 +34,7 @@ void l4_wire_port_claims::withdraw(in_port_t wire_port)
         vlog_printf(VLOG_WARNING, "Cannot withdraw unregistered wire port %u\n", ntohs(wire_port));
         return;
     }
-    if (--it->second.registrations == 0) {
+    if (--it->second.m_registrations == 0) {
         m_ports.erase(it);
     }
 }

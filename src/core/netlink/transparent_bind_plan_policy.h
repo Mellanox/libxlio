@@ -14,14 +14,20 @@ namespace transparent_bind_plan_discovery {
 constexpr size_t max_rules = 16384;
 constexpr size_t max_dump_bytes = 16U << 20;
 
+// Carry a table read or reply validation error to the discovery code. Keep the numeric error
+// so the caller can decide whether to retry or report a failure.
 struct read_error : std::runtime_error {
     // Error number from a table operation or validation check. Discovery uses it to identify
     // an absent backend, a permission error, or a snapshot that needs a retry.
     int m_code;
+    // Include the operation and the system error text in the exception message. Preserve
+    // the original error number for the caller.
     read_error(const std::string &where, int ec);
 };
 void require(bool value, const char *reason);
 bool absent(int ec);
+// Own the descriptor used for one firewall backend. Its lifetime covers all requests and
+// replies for that backend, including any exit caused by an exception.
 class table_socket {
 public:
     // Interface that opened this socket. All reads and the final close use the same interface
@@ -30,18 +36,29 @@ public:
     // Descriptor owned by this object. The reader sends table requests through it, and the
     // destructor closes it on success or failure.
     const int m_fd;
+    // Open a close-on-exec socket through api with the supplied protocol. Throw read_error
+    // with the kernel error number if the socket cannot be opened.
     table_socket(kernel_table_api &api, int domain, int type, int protocol);
+    // Close the descriptor through the interface that opened it. This also releases the
+    // socket when the table reader throws.
     ~table_socket();
+    // Disable copying. Each instance must close its descriptor exactly once.
     table_socket(const table_socket &) = delete;
+    // Disable copy assignment to keep both the descriptor and its closing interface with
+    // the original owner.
     table_socket &operator=(const table_socket &) = delete;
 };
+// Identify the packet field for a decoded match. Address and port tests have numeric bounds.
+// An interface test uses the ingress interface name.
 enum class field { source, destination, port, interface };
+// One test in a firewall rule. The evaluator splits the current packet region into the parts
+// that pass and fail the test before it applies the next condition.
 struct condition {
     // Packet field that the compiler must test. It selects an address interval, a port
     // interval, or an ingress interface name.
     field m_key;
-    // lo is the first value that satisfies this numeric test before inversion, in host byte order.
-    // hi is the last such value. The compiler uses both bounds to split a packet region.
+    // m_lo is the first value that satisfies this numeric test before inversion, in host byte
+    // order. m_hi is the last such value. The compiler uses both bounds to split a packet region.
     uint32_t m_lo, m_hi;
     // True for a negated test. The compiler exchanges the matching and remaining packet
     // regions before it evaluates the next condition.
@@ -50,7 +67,11 @@ struct condition {
     // the interfaces already included or excluded on the current path.
     std::string m_name;
 };
+// Identify the next step for packets that satisfy a rule. A capture records a listener target.
+// Control flow then depends on whether that capture terminates the chain.
 enum class action { next, accept, drop, jump, ret, capture, unsupported };
+// Store the IPv4 TCP conditions and action of one kernel rule. Both firewall decoders use this
+// form so the evaluator can follow jumps and apply the actions in kernel order.
 struct rule {
     // Conditions that a packet must satisfy to reach the rule action. The compiler splits the
     // incoming region at each condition in sequence.
@@ -80,6 +101,8 @@ struct rule {
     // and records the origin of each resulting bind entry.
     std::string m_location;
 };
+// Store the decoded rules of a single chain. A prerouting base chain runs at its hook priority.
+// A regular chain runs when another chain jumps to it.
 struct chain {
     // Decoded firewall rules in kernel order. The evaluator follows this sequence and resumes
     // it after a jump returns.

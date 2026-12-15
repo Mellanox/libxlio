@@ -530,10 +530,10 @@ void sys_var_configurator::initialize_base_variables()
                                                       CONFIG_VAR_DISABLE_FLOW_TAG);
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.tcp_2t_rules,
                                                       CONFIG_VAR_TCP_2T_RULES);
-    m_runtime_registry.register_and_set_default_value(&m_sys_vars.tcp_transparent_enable,
+    m_runtime_registry.register_and_set_default_value(&m_sys_vars.m_tcp_transparent_enable,
                                                       CONFIG_VAR_TCP_TRANSPARENT_ENABLE);
     m_runtime_registry.register_char_array_and_set_default_value(
-        m_sys_vars.transparent_bind_plan_file, sizeof(m_sys_vars.transparent_bind_plan_file),
+        m_sys_vars.m_transparent_bind_plan_file, sizeof(m_sys_vars.m_transparent_bind_plan_file),
         CONFIG_VAR_TRANSPARENT_BIND_PLAN_FILE);
     m_runtime_registry.register_and_set_default_value(&m_sys_vars.tcp_3t_rules,
                                                       CONFIG_VAR_TCP_3T_RULES);

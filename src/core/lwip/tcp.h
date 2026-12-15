@@ -122,6 +122,8 @@ static inline u32_t tcp_calc_slow_start_increment(u32_t acked, u16_t mss)
  */
 typedef err_t (*tcp_accept_fn)(void *arg, struct tcp_pcb *newpcb, err_t err);
 
+/* The ring supplies this record when it admits a SYN. lwIP passes the record to the
+ * socket callback so the new child can use the ring and rule that received the packet. */
 struct tcp_syn_admission;
 /** Function prototype for tcp syn received callback functions. Called when a new
  * syn is received.
@@ -133,6 +135,8 @@ struct tcp_syn_admission;
  */
 typedef err_t (*tcp_syn_handled_fn)(void *arg, struct tcp_pcb *newpcb,
                                     const struct tcp_syn_admission *admission);
+/* A SYN can reuse an existing connection in TIME_WAIT. Its callback receives that
+ * connection's control block and prepares the socket for the next handshake. */
 typedef err_t (*tcp_syn_tw_handled_fn)(void *arg, struct tcp_pcb *newpcb);
 
 /** Function prototype for tcp clone callback functions. Called to clone listen pcb

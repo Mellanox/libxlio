@@ -335,16 +335,16 @@ rfs_rule *rfs::create_rule(xlio_tir *tir, const flow_tuple &flow_spec)
 
 rfs_rule *rfs::create_listener_rule(const l4_rule_scope &scope, const sock_addr &key)
 {
-    m_match_mask.src.ipv4 = scope.source_prefix ? UINT32_MAX << (32 - scope.source_prefix) : 0;
+    m_match_mask.src.ipv4 = scope.m_source_prefix ? UINT32_MAX << (32 - scope.m_source_prefix) : 0;
     m_match_mask.dst.ipv4 =
-        scope.destination_prefix ? UINT32_MAX << (32 - scope.destination_prefix) : 0;
-    m_match_value.src.ipv4 = ntohl(scope.source);
+        scope.m_destination_prefix ? UINT32_MAX << (32 - scope.m_destination_prefix) : 0;
+    m_match_value.src.ipv4 = ntohl(scope.m_source);
     m_match_value.dst.ipv4 = ntohl(key.get_ip_addr().get_in_addr());
     m_match_mask.dst_port = key.get_in_port() ? UINT16_MAX : 0;
     m_match_value.dst_port = ntohs(key.get_in_port());
-    m_match_mask.src_port = scope.worker_mask;
-    m_match_value.src_port = scope.worker_value;
-    m_priority = scope.priority;
+    m_match_mask.src_port = scope.m_worker_mask;
+    m_match_value.src_port = scope.m_worker_value;
+    m_priority = scope.m_priority;
     if (!create_flow()) {
         return nullptr;
     }

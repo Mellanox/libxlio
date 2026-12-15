@@ -27,6 +27,8 @@
 struct xlio_socket_attr;
 class poll_group;
 class sockinfo_tcp;
+// The ring supplies this record when it selects a listener for an incoming SYN.
+// The socket uses the record to attach the new child to the same ring and rule.
 struct tcp_syn_admission;
 
 #define BLOCK_THIS_RUN(blocking, flags) (blocking && !(flags & MSG_DONTWAIT))
@@ -186,6 +188,9 @@ public:
 
     int prepareListen() override;
 #if defined(DEFINED_ENVOY)
+    // Envoy can call listen() through a duplicate descriptor before XLIO tracks the duplicate.
+    // Read the socket options from that descriptor. Prepare the plan if the listener needs it.
+    // Return -1 on a discovery error so the application receives the error from listen().
     static int prepare_duplicated_listen(int fd);
 #endif
     int shutdown(int __how) override;
@@ -230,7 +235,11 @@ public:
     }
     int bind(const sockaddr *__addr, socklen_t __addrlen) override;
     int listen(int backlog) override;
+    // Read the socket's cached IP_TRANSPARENT option. The listener uses it to select receive
+    // rules. Its children inherit the value and use it when they prepare the TCP reply path.
     bool is_ip_transparent() const { return m_ip_transparent.load(std::memory_order_relaxed); }
+    // Return true once this listener has installed its rules and completed listen().
+    // The ring checks this state before it admits a new SYN through a registration.
     bool tcp_rules_ready() const
     {
         return m_listener_phase.load(std::memory_order_acquire) == listener_phase::ready;
@@ -277,6 +286,8 @@ public:
 
     void update_header_field(data_updater *updater) override;
     bool rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void *pv_fd_ready_array) override;
+    // Deliver a received packet to the TCP stack. For a new SYN, pass the selected listener
+    // registration to the child setup callback. Other receive paths pass a null pointer.
     bool rx_input_cb(mem_buf_desc_t *desc, void *ready, const tcp_syn_admission *admission);
     void abort_connection();
     void tcp_shutdown_rx();
@@ -476,10 +487,22 @@ private:
     void tcp_timer(int64_t timer_now_us);
     bool poll_and_progress_rx();
     bool check_last_rx_poll_progress(unsigned int prev_sndbuf, bool all_drained);
+    // Read IP_TRANSPARENT from the kernel socket when one exists. A duplicate descriptor can
+    // change this option. Return the current setting, or false if the kernel read fails.
     bool refresh_ip_transparent();
+    // Check whether the address family, application mode and steering settings support
+    // listener registrations. The caller checks socket-specific restrictions separately.
     static bool supports_tcp_registration(sa_family_t family);
+    // Install receive rules for this listener on its eligible interfaces. For a transparent
+    // listener, include the rules that the plan selects on those interfaces. If an additional
+    // rule fails, remove this call's additional rules and keep the successful local binds.
     bool attach_tcp_listen_rules(bool ip_transparent);
+    // Reserve the ring that admitted the SYN and attach this child's exact wire tuple to it.
+    // Return false if the child cannot use that ring or the ring cannot install the entry.
     bool attach_tcp_pending(const tcp_syn_admission &admission);
+    // Ask the ring to deliver packets for the pending connection to the established child.
+    // Set found when the socket already has a receive entry. The caller uses this flag to
+    // distinguish a failed promotion from a child that still needs flow-based attachment.
     bool promote_tcp_child(bool &found);
     bool prepare_listen_to_close();
     void remove_received_syn_socket(sockinfo_tcp *accepted);
@@ -493,12 +516,15 @@ private:
     // accept cb func
     static err_t accept_lwip_cb(void *arg, struct tcp_pcb *child_pcb, err_t err);
 
-    // Called when legal syn is received in order to remember the new active pcb which
-    // is already created by lwip, but no sockinfo instance is created yet at this stage
+    // Prepare the new child to reply to the SYN. If the ring supplied an admission record,
+    // attach the pending child there before lwIP sends SYN-ACK. Record the child in the
+    // listener so later handshake packets reach its TCP control block.
     static err_t syn_received_lwip_cb(void *arg, struct tcp_pcb *newpcb,
                                       const tcp_syn_admission *admission);
     static err_t syn_received_timewait_cb(void *arg, struct tcp_pcb *newpcb);
 
+    // Reject a SYN after the listener stops accepting connections. Abort the pending child
+    // when it can send a reply, then close it without installing a receive rule.
     static err_t syn_received_drop_lwip_cb(void *arg, struct tcp_pcb *newpcb,
                                            const tcp_syn_admission *admission);
 
@@ -695,6 +721,8 @@ private:
     // when it installs its receive rules. Those rules determine which new connections it can
     // admit until it closes. A new child inherits the listener's cached option value.
     std::atomic<bool> m_ip_transparent {false};
+    // Track whether the listener can admit new SYNs. During installation, another listen()
+    // call can wait for the result. The listener publishes ready after listen() succeeds.
     enum class listener_phase : uint8_t { inactive, installing, ready };
     // Track rule installation for this listener. Installation can release the socket lock.
     // Other listen calls on this socket wait during that interval. The ring admits new traffic
@@ -715,6 +743,9 @@ private:
     // pointer records the application listener to wake after both receive locks are
     // released. Set by accept_lwip_cb and consumed under the socket lock by rx_input_cb.
     sockinfo_tcp *m_accept_parent_to_wake = nullptr;
+    // Install the accelerated receive rules and start the kernel listener with the original
+    // backlog. Release the accelerated rules if kernel listen() fails. The caller holds the
+    // connection lock on entry and uses it to publish the result after this function returns.
     int install_listen_rules(int backlog);
     // True for the child of a passive open. A transparent child uses this information to look
     // up the route from the original service address back to the client before sending SYN-ACK.

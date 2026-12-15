@@ -605,12 +605,12 @@ void print_env_vars_xlio_global_settings()
                       SYS_VAR_TCP_2T_RULES, safe_mce_sys().tcp_2t_rules ? "Enabled " : "Disabled");
     VLOG_PARAM_STRING("TCP 3T rules", safe_mce_sys().tcp_3t_rules, MCE_DEFAULT_TCP_3T_RULES,
                       SYS_VAR_TCP_3T_RULES, safe_mce_sys().tcp_3t_rules ? "Enabled " : "Disabled");
-    VLOG_PARAM_BOOL("TCP transparent steering", safe_mce_sys().tcp_transparent_enable, true,
+    VLOG_PARAM_BOOL("TCP transparent steering", safe_mce_sys().m_tcp_transparent_enable, true,
                     SYS_VAR_TCP_TRANSPARENT_ENABLE);
-    VLOG_STR_PARAM_STRING("Transparent bind plan file", safe_mce_sys().transparent_bind_plan_file,
+    VLOG_STR_PARAM_STRING("Transparent bind plan file", safe_mce_sys().m_transparent_bind_plan_file,
                           "", SYS_VAR_TRANSPARENT_BIND_PLAN_FILE,
-                          safe_mce_sys().transparent_bind_plan_file[0]
-                              ? safe_mce_sys().transparent_bind_plan_file
+                          safe_mce_sys().m_transparent_bind_plan_file[0]
+                              ? safe_mce_sys().m_transparent_bind_plan_file
                               : "\"\"");
     VLOG_PARAM_STRING("UDP 3T rules", safe_mce_sys().udp_3t_rules, MCE_DEFAULT_UDP_3T_RULES,
                       SYS_VAR_UDP_3T_RULES, safe_mce_sys().udp_3t_rules ? "Enabled " : "Disabled");

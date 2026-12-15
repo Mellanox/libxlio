@@ -541,7 +541,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
         auto it = map.find(key);
         if (it != map.end()) {
             if (auto *child = rfs_tcp_conn::registered_child(it->second)) {
-                if (child->owner != sink) {
+                if (child->m_owner != sink) {
                     return false;
                 }
                 map.erase(it);
@@ -550,11 +550,11 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
             }
             if (auto *listener = dynamic_cast<rfs_tcp_shared *>(it->second)) {
                 auto *logical = dynamic_cast<flow_tuple_with_local_if *>(&flow_spec_5t);
-                auto &regs = listener->registrations;
+                auto &regs = listener->m_registrations;
                 auto first =
                     std::remove_if(regs.begin(), regs.end(), [&](const tcp_syn_admission &r) {
-                        if (r.listener != sink ||
-                            (logical && logical->get_local_if() != r.local_if)) {
+                        if (r.m_listener != sink ||
+                            (logical && logical->get_local_if() != r.m_local_if)) {
                             return false;
                         }
                         withdraw_tcp_registration(r);

@@ -63,36 +63,37 @@ void in_device(rule &r, const char *name, const unsigned char *mask, bool invers
 
 void decode_entry(rule &r, const xlio_ipt_entry &e)
 {
-    const auto &ip = e.ip;
-    if (ip.proto && ((ip.proto != IPPROTO_TCP) != !!(ip.invflags & XLIO_IPT_INV_PROTO))) {
+    const auto &ip = e.m_ip;
+    if (ip.m_proto && ((ip.m_proto != IPPROTO_TCP) != !!(ip.m_invflags & XLIO_IPT_INV_PROTO))) {
         r.m_skip = true;
     }
-    if (ip.flags ||
-        (ip.invflags &
+    if (ip.m_flags ||
+        (ip.m_invflags &
          ~(XLIO_IPT_INV_VIA_IN | XLIO_IPT_INV_SRCIP | XLIO_IPT_INV_DSTIP | XLIO_IPT_INV_PROTO)) ||
-        has_interface_mask(ip.outiface_mask)) {
+        has_interface_mask(ip.m_outiface_mask)) {
         r.m_unknown = true;
     }
-    append_address(r, field::source, ip.src.s_addr, ip.smsk.s_addr,
-                   ip.invflags & XLIO_IPT_INV_SRCIP);
-    append_address(r, field::destination, ip.dst.s_addr, ip.dmsk.s_addr,
-                   ip.invflags & XLIO_IPT_INV_DSTIP);
-    in_device(r, ip.iniface, ip.iniface_mask, ip.invflags & XLIO_IPT_INV_VIA_IN);
+    append_address(r, field::source, ip.m_src.s_addr, ip.m_smsk.s_addr,
+                   ip.m_invflags & XLIO_IPT_INV_SRCIP);
+    append_address(r, field::destination, ip.m_dst.s_addr, ip.m_dmsk.s_addr,
+                   ip.m_invflags & XLIO_IPT_INV_DSTIP);
+    in_device(r, ip.m_iniface, ip.m_iniface_mask, ip.m_invflags & XLIO_IPT_INV_VIA_IN);
     const auto *bytes = reinterpret_cast<const uint8_t *>(&e);
     size_t pos = sizeof(xlio_ipt_entry);
-    while (pos < e.target_offset) {
-        require(e.target_offset - pos >= sizeof(xt_entry_match), "truncated xtables match header");
+    while (pos < e.m_target_offset) {
+        require(e.m_target_offset - pos >= sizeof(xt_entry_match),
+                "truncated xtables match header");
         const auto &m = *reinterpret_cast<const xt_entry_match *>(bytes + pos);
         const size_t len = m.u.match_size;
-        require(len >= sizeof(m) && len <= e.target_offset - pos && is_xt_aligned(len),
+        require(len >= sizeof(m) && len <= e.m_target_offset - pos && is_xt_aligned(len),
                 "invalid xtables match size");
         xt_match(r, name_of(m.u.user.name, sizeof(m.u.user.name)), m.u.user.revision, m.data,
                  len - sizeof(m));
         pos += len;
     }
-    const auto &t = *reinterpret_cast<const xt_entry_target *>(bytes + e.target_offset);
+    const auto &t = *reinterpret_cast<const xt_entry_target *>(bytes + e.m_target_offset);
     const size_t len = t.u.target_size;
-    require(len >= sizeof(t) && len == size_t(e.next_offset - e.target_offset),
+    require(len >= sizeof(t) && len == size_t(e.m_next_offset - e.m_target_offset),
             "invalid xtables target size");
     const auto name = name_of(t.u.user.name, sizeof(t.u.user.name));
     if (name == "TPROXY") {
@@ -122,11 +123,11 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
     std::map<size_t, size_t> ends;
     std::map<std::string, std::string> labels;
     for (unsigned hook = 0; hook < NF_INET_NUMHOOKS; ++hook) {
-        if (!(info.valid_hooks & (1U << hook))) {
+        if (!(info.m_valid_hooks & (1U << hook))) {
             continue;
         }
-        const auto begin = info.hook_entry[hook], end = info.underflow[hook];
-        require(begin <= end && end < info.size && starts.count(begin) == 0,
+        const auto begin = info.m_hook_entry[hook], end = info.m_underflow[hook];
+        require(begin <= end && end < info.m_size && starts.count(begin) == 0,
                 "invalid xtables hook bounds");
         static const char *const hook_names[] = {"PREROUTING", "INPUT", "FORWARD", "OUTPUT",
                                                  "POSTROUTING"};
@@ -137,22 +138,22 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
     }
     std::string name;
     size_t n = 0;
-    for (size_t pos = 0; pos < info.size; ++n) {
-        require(info.size - pos >= sizeof(xlio_ipt_entry), "truncated xtables entry");
+    for (size_t pos = 0; pos < info.m_size; ++n) {
+        require(info.m_size - pos >= sizeof(xlio_ipt_entry), "truncated xtables entry");
         const auto &e = *reinterpret_cast<const xlio_ipt_entry *>(bytes + pos);
-        require(e.target_offset >= sizeof(e) && is_xt_aligned(e.target_offset) &&
-                    e.next_offset >= e.target_offset + sizeof(xt_entry_target) &&
-                    e.next_offset <= info.size - pos && is_xt_aligned(e.next_offset),
+        require(e.m_target_offset >= sizeof(e) && is_xt_aligned(e.m_target_offset) &&
+                    e.m_next_offset >= e.m_target_offset + sizeof(xt_entry_target) &&
+                    e.m_next_offset <= info.m_size - pos && is_xt_aligned(e.m_next_offset),
                 "invalid xtables entry offsets");
-        const auto &t = *reinterpret_cast<const xt_entry_target *>(bytes + pos + e.target_offset);
-        const size_t len = e.next_offset - e.target_offset;
+        const auto &t = *reinterpret_cast<const xt_entry_target *>(bytes + pos + e.m_target_offset);
+        const size_t len = e.m_next_offset - e.m_target_offset;
         require(len == t.u.target_size, "invalid xtables target boundary");
         if (starts.count(pos)) {
             name = starts[pos];
             require(out.count(name) == 0, "duplicate xtables chain");
             auto &base = out[name];
-            base.m_base = pos == info.hook_entry[NF_INET_PRE_ROUTING] &&
-                (info.valid_hooks & (1U << NF_INET_PRE_ROUTING));
+            base.m_base = pos == info.m_hook_entry[NF_INET_PRE_ROUTING] &&
+                (info.m_valid_hooks & (1U << NF_INET_PRE_ROUTING));
             base.m_priority = NF_IP_PRI_MANGLE;
         }
         if (name_of(t.u.user.name, sizeof(t.u.user.name)) == XT_ERROR_TARGET) {
@@ -160,7 +161,7 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
             name = "legacy/mangle/" + name_of(marker.errorname, sizeof(marker.errorname));
             require(out.count(name) == 0, "duplicate xtables chain marker");
             out[name] = chain {};
-            labels[std::to_string(pos + e.next_offset)] = name;
+            labels[std::to_string(pos + e.m_next_offset)] = name;
         } else {
             require(!name.empty(), "xtables rule outside a chain");
             rule r;
@@ -170,24 +171,24 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
             if (ends.count(pos)) {
                 require(name == starts.at(ends.at(pos)) &&
                             (r.m_verdict == action::accept || r.m_verdict == action::drop) &&
-                            !r.m_unknown && !r.m_skip && !e.ip.proto && !e.ip.invflags &&
-                            !has_interface_mask(e.ip.iniface_mask) && !e.ip.smsk.s_addr &&
-                            !e.ip.dmsk.s_addr && e.target_offset == sizeof(e),
+                            !r.m_unknown && !r.m_skip && !e.m_ip.m_proto && !e.m_ip.m_invflags &&
+                            !has_interface_mask(e.m_ip.m_iniface_mask) && !e.m_ip.m_smsk.s_addr &&
+                            !e.m_ip.m_dmsk.s_addr && e.m_target_offset == sizeof(e),
                         "invalid xtables base chain policy");
                 out.at(name).m_drop = r.m_verdict == action::drop;
                 ends.erase(pos);
                 name.clear();
             } else {
                 if (r.m_verdict == action::jump &&
-                    r.m_jump == std::to_string(pos + e.next_offset)) {
+                    r.m_jump == std::to_string(pos + e.m_next_offset)) {
                     r.m_verdict = action::next;
                 }
                 out.at(name).m_rules.push_back(std::move(r));
             }
         }
-        pos += e.next_offset;
+        pos += e.m_next_offset;
     }
-    require(n == info.num_entries && ends.empty(), "inconsistent xtables chain metadata");
+    require(n == info.m_num_entries && ends.empty(), "inconsistent xtables chain metadata");
     for (auto &pair : out) {
         if (pair.first.compare(0, 7, "legacy/") != 0) {
             continue;
@@ -262,7 +263,7 @@ void read_legacy(kernel_table_api &api, chains &out)
     table_socket sock(api, AF_INET, SOCK_DGRAM, 0);
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
         xlio_ipt_getinfo info {};
-        strcpy(info.name, "mangle");
+        strcpy(info.m_name, "mangle");
         socklen_t len = sizeof(info);
         if (api.getsockopt(sock.m_fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &info, &len) < 0) {
             if (absent(errno)) {
@@ -270,12 +271,13 @@ void read_legacy(kernel_table_api &api, chains &out)
             }
             throw read_error("IPT_SO_GET_INFO", errno);
         }
-        require(len == sizeof(info) && info.size <= max_dump_bytes && info.num_entries <= max_rules,
-                "invalid xtables table metadata");
-        std::vector<uint8_t> blob(sizeof(xlio_ipt_get_entries) + info.size);
+        require(
+            len == sizeof(info) && info.m_size <= max_dump_bytes && info.m_num_entries <= max_rules,
+            "invalid xtables table metadata");
+        std::vector<uint8_t> blob(sizeof(xlio_ipt_get_entries) + info.m_size);
         auto *dump = reinterpret_cast<xlio_ipt_get_entries *>(blob.data());
-        strcpy(dump->name, "mangle");
-        dump->size = info.size;
+        strcpy(dump->m_name, "mangle");
+        dump->m_size = info.m_size;
         len = blob.size();
         if (api.getsockopt(sock.m_fd, IPPROTO_IP, XLIO_IPT_SO_GET_ENTRIES, dump, &len) < 0) {
             if (errno == EAGAIN) {
@@ -283,9 +285,9 @@ void read_legacy(kernel_table_api &api, chains &out)
             }
             throw read_error("IPT_SO_GET_ENTRIES", errno);
         }
-        require(len == blob.size() && dump->size == info.size, "truncated xtables entry table");
+        require(len == blob.size() && dump->m_size == info.m_size, "truncated xtables entry table");
         xlio_ipt_getinfo after {};
-        strcpy(after.name, "mangle");
+        strcpy(after.m_name, "mangle");
         len = sizeof(after);
         if (api.getsockopt(sock.m_fd, IPPROTO_IP, XLIO_IPT_SO_GET_INFO, &after, &len) < 0) {
             throw read_error("rechecking xtables metadata", errno);
@@ -293,7 +295,7 @@ void read_legacy(kernel_table_api &api, chains &out)
         if (len != sizeof(after) || memcmp(&info, &after, sizeof(info))) {
             continue;
         }
-        decode(info, reinterpret_cast<uint8_t *>(dump->entrytable), out);
+        decode(info, reinterpret_cast<uint8_t *>(dump->m_entrytable), out);
         return;
     }
     throw read_error("xtables changed during discovery", EAGAIN);

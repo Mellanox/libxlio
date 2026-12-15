@@ -34,7 +34,7 @@ template <typename Predicate> bool any_entry(const transparent_bind_plan &plan, 
 xt_entry_target *xlio_ipt_get_target(xlio_ipt_entry *entry)
 {
     return reinterpret_cast<xt_entry_target *>(reinterpret_cast<unsigned char *>(entry) +
-                                               entry->target_offset);
+                                               entry->m_target_offset);
 }
 
 constexpr size_t xt_aligned_size(size_t size)
@@ -43,6 +43,8 @@ constexpr size_t xt_aligned_size(size_t size)
     return (size + mask) & ~mask;
 }
 
+// Supply the kernel files and socket replies that discovery reads for a legacy mangle table.
+// Tests build the rule bytes in the order in which the kernel would return them.
 class table_fixture : public kernel_table_api {
 public:
     // Legacy mangle table metadata returned by IPT_SO_GET_INFO. The fixture updates the rule
@@ -57,8 +59,8 @@ public:
     // Error number for the legacy table query. Zero returns the prepared table. Tests set a
     // nonzero value to simulate a failed read.
     int m_legacy_error = 0;
-    // Number of close calls made through the fake kernel interface. Tests check the count to
-    // verify that the scanner releases its descriptors.
+    // Number of socket descriptors the scanner has closed. The fixture counts these separately
+    // from inventory files so tests can check that the scanner released its sockets.
     unsigned m_closed = 0;
 
     // Passive files visible to this scanner. An absent key simulates ENOENT.
@@ -71,6 +73,8 @@ public:
     std::string m_pending_file;
     // Number of legacy table sockets opened. Tests check that absent tables receive no query.
     unsigned m_legacy_sockets = 0;
+    // Open one file from the simulated inventory. Save its contents for read().
+    // Return ENOENT for a path that the test did not add.
     int open(const char *path, int) override
     {
         auto item = m_inventory.find(path);
@@ -81,6 +85,8 @@ public:
         m_pending_file = item->second;
         return 20;
     }
+    // Copy up to count bytes from the open inventory file. Each call starts where the previous
+    // read ended. Return zero at the end of the file.
     ssize_t read(int, void *buf, size_t count) override
     {
         auto n = std::min(count, m_pending_file.size());
@@ -88,6 +94,8 @@ public:
         m_pending_file.erase(0, n);
         return static_cast<ssize_t>(n);
     }
+    // Fail netlink socket requests with the selected error. Count each legacy socket request
+    // so tests can check when discovery queried the legacy backend.
     int socket(int family, int, int) override
     {
         if (family == AF_NETLINK) {
@@ -97,16 +105,23 @@ public:
         ++m_legacy_sockets;
         return 11;
     }
+    // Return a send failure for netlink requests. This fixture provides only legacy table
+    // replies through getsockopt().
     ssize_t sendto(int, const void *, size_t, int, const sockaddr *, socklen_t) override
     {
         return -1;
     }
+    // Return a receive failure. Tests that need netlink replies use the nftables fixture.
     ssize_t recvmsg(int, msghdr *, int) override { return -1; }
+    // Return success for each descriptor. Count closed sockets separately from inventory files
+    // so tests can check that discovery released its sockets.
     int close(int fd) override
     {
         m_closed += fd != 20;
         return 0;
     }
+    // Copy the requested table metadata or packed entries into a buffer of the expected size.
+    // Return the configured legacy error when the test simulates a failed query.
     int getsockopt(int, int, int name, void *data, socklen_t *len) override
     {
         if (m_legacy_error) {
@@ -119,7 +134,7 @@ public:
         }
         if (name == XLIO_IPT_SO_GET_ENTRIES &&
             *len == sizeof(xlio_ipt_get_entries) + m_blob.size()) {
-            memcpy(static_cast<xlio_ipt_get_entries *>(data)->entrytable, m_blob.data(),
+            memcpy(static_cast<xlio_ipt_get_entries *>(data)->m_entrytable, m_blob.data(),
                    m_blob.size());
             return 0;
         }
@@ -127,8 +142,12 @@ public:
         return -1;
     }
 
+    // Add a TPROXY rule for one TCP destination port. Use the same lower and upper bounds
+    // as the kernel uses for a single-port match.
     void append(uint16_t port, uint16_t target) { append(port, port, target); }
 
+    // Add a packed TCP match for the inclusive destination port range. Follow the match with
+    // a TPROXY target that redirects to the specified listener port.
     void append(uint16_t first_port, uint16_t last_port, uint16_t target)
     {
         const auto match_size = xt_aligned_size(sizeof(xt_entry_match) + sizeof(xt_tcp));
@@ -137,12 +156,12 @@ public:
         const auto base = m_blob.size();
         m_blob.resize(base + sizeof(xlio_ipt_entry) + match_size + target_size);
         auto *e = reinterpret_cast<xlio_ipt_entry *>(m_blob.data() + base);
-        e->ip.proto = IPPROTO_TCP;
-        e->ip.src.s_addr = inet_addr("198.51.100.0");
-        e->ip.smsk.s_addr = htonl(0xffffff00U);
-        e->target_offset = sizeof(*e) + match_size;
-        e->next_offset = e->target_offset + target_size;
-        auto *m = reinterpret_cast<xt_entry_match *>(e->elems);
+        e->m_ip.m_proto = IPPROTO_TCP;
+        e->m_ip.m_src.s_addr = inet_addr("198.51.100.0");
+        e->m_ip.m_smsk.s_addr = htonl(0xffffff00U);
+        e->m_target_offset = sizeof(*e) + match_size;
+        e->m_next_offset = e->m_target_offset + target_size;
+        auto *m = reinterpret_cast<xt_entry_match *>(e->m_elems);
         strcpy(m->u.user.name, "tcp");
         m->u.match_size = match_size;
         auto *tcp = reinterpret_cast<xt_tcp *>(m->data);
@@ -154,25 +173,27 @@ public:
         t->u.user.revision = 1;
         t->u.target_size = target_size;
         reinterpret_cast<xt_tproxy_target_info_v1 *>(t->data)->lport = htons(target);
-        ++m_info.num_entries;
+        ++m_info.m_num_entries;
     }
 
+    // Append the ACCEPT policy rule for PREROUTING after the test rules. Record its offset,
+    // the final entry count and the table size for the legacy metadata query.
     void finish()
     {
-        strcpy(m_info.name, "mangle");
-        m_info.valid_hooks = 1 << NF_INET_PRE_ROUTING;
+        strcpy(m_info.m_name, "mangle");
+        m_info.m_valid_hooks = 1 << NF_INET_PRE_ROUTING;
         const auto base = m_blob.size();
         const auto size = sizeof(xlio_ipt_entry) + xt_aligned_size(sizeof(xt_standard_target));
         m_blob.resize(base + size);
         auto *e = reinterpret_cast<xlio_ipt_entry *>(m_blob.data() + base);
-        e->next_offset = size;
-        e->target_offset = sizeof(*e);
+        e->m_next_offset = size;
+        e->m_target_offset = sizeof(*e);
         auto *t = reinterpret_cast<xt_standard_target *>(xlio_ipt_get_target(e));
         t->target.u.target_size = xt_aligned_size(sizeof(*t));
         t->verdict = -NF_ACCEPT - 1;
-        m_info.underflow[NF_INET_PRE_ROUTING] = base;
-        m_info.size = m_blob.size();
-        ++m_info.num_entries;
+        m_info.m_underflow[NF_INET_PRE_ROUTING] = base;
+        m_info.m_size = m_blob.size();
+        ++m_info.m_num_entries;
     }
 };
 
@@ -199,8 +220,8 @@ TEST(transparent_bind_plan_discovery, sparse_legacy_interface_masks_never_become
         table_fixture kernel;
         kernel.append(443, 8443);
         kernel.finish();
-        auto &ip = reinterpret_cast<xlio_ipt_entry *>(kernel.m_blob.data())->ip;
-        auto *mask = input ? ip.iniface_mask : ip.outiface_mask;
+        auto &ip = reinterpret_cast<xlio_ipt_entry *>(kernel.m_blob.data())->m_ip;
+        auto *mask = input ? ip.m_iniface_mask : ip.m_outiface_mask;
         mask[2] = 0xff;
         auto plan = discover_transparent_bind_plan(kernel);
         EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.m_status);
@@ -322,6 +343,8 @@ wire tproxy(uint16_t port)
          verdict(NF_ACCEPT)});
 }
 
+// Supply nftables generation, chain and rule replies for the discovery tests. The inherited
+// legacy table lets a test present both backends to the same scanner.
 class nft_fixture : public table_fixture {
     // Netlink datagrams waiting for the scanner. The fake sender adds replies for each
     // request, and the fake receiver returns them in order.
@@ -329,6 +352,8 @@ class nft_fixture : public table_fixture {
     // Sequence number from the most recent request. The fixture copies it into every reply to
     // that request.
     unsigned m_seq = 0;
+    // Encode an aligned netlink message with the sequence number of the current request.
+    // Set the multipart flag for messages that belong to a dump.
     wire msg(int type, const wire &payload, bool multi)
     {
         nlmsghdr h {};
@@ -343,6 +368,8 @@ class nft_fixture : public table_fixture {
         }
         return out;
     }
+    // Add the IPv4 netfilter header to the reply attributes. Queue the resulting nftables
+    // message for the next receive call.
     void add_reply(unsigned type, const wire &content, bool multi)
     {
         nfgenmsg nfg {};
@@ -376,6 +403,8 @@ public:
     // Generation returned in the normal nftables reply. The simulated legacy read can change
     // this value between the initial and final checks.
     unsigned m_generation_id = 1;
+    // Read the legacy table through the base fixture. When requested, change the nftables
+    // generation during that read so the scanner must retry its snapshot.
     int getsockopt(int fd, int level, int option, void *value, socklen_t *len) override
     {
         if (m_change_on_legacy_read) {
@@ -386,11 +415,17 @@ public:
     // Number of generation queries already answered. The fixture can distinguish the first
     // observation from later observations and simulate a ruleset update.
     unsigned m_generations = 0;
+    // Start with an absent legacy table so tests can exercise nftables alone. Tests can
+    // clear the legacy error to enable both backends.
     nft_fixture() { m_legacy_error = ENOENT; }
+    // Return a separate descriptor for netlink requests. Use the base fixture for legacy
+    // sockets so tests can count legacy queries independently.
     int socket(int family, int type, int protocol) override
     {
         return family == AF_NETLINK ? 12 : table_fixture::socket(family, type, protocol);
     }
+    // Queue replies for a generation query or a table, chain or rule dump. End each dump
+    // with NLMSG_DONE so discovery can detect the end of a multipart reply.
     ssize_t sendto(int, const void *buf, size_t len, int, const sockaddr *, socklen_t) override
     {
         const auto &h = *static_cast<const nlmsghdr *>(buf);
@@ -435,6 +470,8 @@ public:
         m_replies.push_back(msg(NLMSG_DONE, {}, true));
         return len;
     }
+    // Copy the next queued datagram into the caller's buffer and identify the netlink family.
+    // Tests can set an invalid length or the truncation flag to exercise receive errors.
     ssize_t recvmsg(int, msghdr *msg, int) override
     {
         if (m_replies.empty()) {
@@ -456,6 +493,8 @@ public:
         msg->msg_flags = m_truncate ? MSG_TRUNC : 0;
         return packet.size();
     }
+    // Append a rule to the named chain in the mangle table. Include the handle only when
+    // the test supplies a nonzero value.
     void add(const std::string &chain, const wire &expr, uint64_t handle = 0)
     {
         const uint64_t network_handle = htobe64(handle);
@@ -597,7 +636,7 @@ TEST(transparent_bind_plan_discovery, truncated_nft_dump_and_broken_legacy_offse
     table_fixture legacy;
     legacy.append(443, 8443);
     legacy.finish();
-    reinterpret_cast<xlio_ipt_entry *>(legacy.m_blob.data())->next_offset = 1;
+    reinterpret_cast<xlio_ipt_entry *>(legacy.m_blob.data())->m_next_offset = 1;
     auto bad = discover_transparent_bind_plan(legacy);
     EXPECT_EQ(transparent_bind_plan_status::failed, bad.m_status);
     EXPECT_EQ(EBADMSG, bad.m_scan_error);
@@ -622,32 +661,32 @@ TEST(transparent_bind_plan_discovery, legacy_user_chain_inherits_interface_and_e
     const size_t step = sizeof(xlio_ipt_entry) + xt_aligned_size(sizeof(xt_standard_target));
     kernel.m_blob.resize(step);
     auto *e = reinterpret_cast<xlio_ipt_entry *>(kernel.m_blob.data());
-    e->target_offset = sizeof(xlio_ipt_entry);
-    e->next_offset = step;
-    strcpy(e->ip.iniface, "sf-in");
-    memset(e->ip.iniface_mask, 0xff, strlen(e->ip.iniface) + 1);
-    e->ip.dst.s_addr = inet_addr("192.0.2.1");
-    e->ip.dmsk.s_addr = UINT32_MAX;
-    e->ip.invflags = XLIO_IPT_INV_DSTIP;
+    e->m_target_offset = sizeof(xlio_ipt_entry);
+    e->m_next_offset = step;
+    strcpy(e->m_ip.m_iniface, "sf-in");
+    memset(e->m_ip.m_iniface_mask, 0xff, strlen(e->m_ip.m_iniface) + 1);
+    e->m_ip.m_dst.s_addr = inet_addr("192.0.2.1");
+    e->m_ip.m_dmsk.s_addr = UINT32_MAX;
+    e->m_ip.m_invflags = XLIO_IPT_INV_DSTIP;
     xlio_ipt_get_target(e)->u.target_size = xt_aligned_size(sizeof(xt_standard_target));
-    ++kernel.m_info.num_entries;
+    ++kernel.m_info.m_num_entries;
     kernel.finish();
 
     const auto pos = kernel.m_blob.size();
     const auto marker_len = sizeof(xlio_ipt_entry) + xt_aligned_size(sizeof(xt_error_target));
     kernel.m_blob.resize(pos + marker_len);
     e = reinterpret_cast<xlio_ipt_entry *>(kernel.m_blob.data() + pos);
-    e->target_offset = sizeof(*e);
-    e->next_offset = marker_len;
+    e->m_target_offset = sizeof(*e);
+    e->m_next_offset = marker_len;
     auto *marker = reinterpret_cast<xt_error_target *>(xlio_ipt_get_target(e));
     marker->target.u.target_size = xt_aligned_size(sizeof(*marker));
     strcpy(marker->target.u.user.name, XT_ERROR_TARGET);
     strcpy(marker->errorname, "worker");
-    ++kernel.m_info.num_entries;
+    ++kernel.m_info.m_num_entries;
     e = reinterpret_cast<xlio_ipt_entry *>(kernel.m_blob.data());
     reinterpret_cast<xt_standard_target *>(xlio_ipt_get_target(e))->verdict = kernel.m_blob.size();
     kernel.append(443, 8443);
-    kernel.m_info.size = kernel.m_blob.size();
+    kernel.m_info.m_size = kernel.m_blob.size();
 
     auto plan = discover_transparent_bind_plan(kernel);
     ASSERT_EQ(transparent_bind_plan_status::complete, plan.m_status) << plan.m_diagnostic;
@@ -822,9 +861,9 @@ TEST(transparent_bind_plan_discovery, plan_limit_cannot_publish_a_wildcard_witho
     auto append = [&](const char *source, uint16_t first, uint16_t last, uint16_t target) {
         const size_t offset = kernel.m_blob.size();
         kernel.append(first, last, target);
-        auto &ip = reinterpret_cast<xlio_ipt_entry *>(kernel.m_blob.data() + offset)->ip;
-        ip.src.s_addr = inet_addr(source);
-        ip.smsk.s_addr = htonl(0x80000000U);
+        auto &ip = reinterpret_cast<xlio_ipt_entry *>(kernel.m_blob.data() + offset)->m_ip;
+        ip.m_src.s_addr = inet_addr(source);
+        ip.m_smsk.s_addr = htonl(0x80000000U);
     };
     // The lower half needs 4095 entries. Only one more entry fits for the upper half.
     append("0.0.0.0", 1, 4095, 18000);
@@ -911,7 +950,11 @@ TEST(transparent_bind_plan_discovery, builtin_nft_is_detected_without_a_module_c
 }
 TEST(transparent_bind_plan_discovery, permission_denied_in_inventory_names_the_file)
 {
+    // Simulate a permission failure while discovery checks which legacy tables exist.
+    // Other inventory files remain readable through the base fixture.
     class denied_inventory : public table_fixture {
+        // Return EACCES for the list of legacy table names. Forward other requests so the
+        // test can identify the exact file that stopped discovery.
         int open(const char *path, int flags) override
         {
             if (!strcmp(path, "/proc/thread-self/net/ip_tables_names")) {
@@ -929,7 +972,11 @@ TEST(transparent_bind_plan_discovery, permission_denied_in_inventory_names_the_f
 }
 TEST(transparent_bind_plan_discovery, detects_nft_module_appearance_during_legacy_scan)
 {
+    // Simulate the nftables module appearing while discovery reads a legacy table.
+    // The next inventory check can then detect the new backend.
     class changing_inventory : public nft_fixture {
+        // Make the nftables module visible before returning the legacy socket reply.
+        // A second scan can now read both backends.
         int getsockopt(int fd, int level, int name, void *data, socklen_t *len) override
         {
             m_inventory["/sys/module/nf_tables"] = "";

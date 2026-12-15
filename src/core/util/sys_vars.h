@@ -224,11 +224,11 @@ public:
     // Enables IPv4 transparent listener steering for this process. Initialization uses this
     // setting to select a transparent bind plan source. The listen path also checks it before
     // attachment.
-    bool tcp_transparent_enable;
+    bool m_tcp_transparent_enable;
     // Absolute path to the manual JSON transparent bind plan. XLIO reads this file at
     // initialization. An empty string selects kernel discovery on the first eligible transparent
     // listen.
-    char transparent_bind_plan_file[PATH_MAX + 1];
+    char m_transparent_bind_plan_file[PATH_MAX + 1];
     bool tcp_3t_rules;
     bool udp_3t_rules;
     bool eth_mc_l2_only_rules;

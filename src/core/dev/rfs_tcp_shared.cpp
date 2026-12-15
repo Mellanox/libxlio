@@ -16,16 +16,17 @@ bool matches_prefix(in_addr_t address, in_addr_t network, uint8_t length)
 
 const tcp_syn_admission *rfs_tcp_shared::select(const mem_buf_desc_t *packet) const
 {
-    for (const auto &r : registrations) {
+    for (const auto &r : m_registrations) {
         const auto &src = packet->rx.src;
         const auto &dst = packet->rx.dst;
-        if (r.listener->tcp_rules_ready() &&
-            (ntohs(src.get_in_port()) & r.scope.worker_mask) == r.scope.worker_value &&
-            matches_prefix(src.get_ip_addr().get_in_addr(), r.scope.source,
-                           r.scope.source_prefix) &&
+        if (r.m_listener->tcp_rules_ready() &&
+            (ntohs(src.get_in_port()) & r.m_scope.m_worker_mask) == r.m_scope.m_worker_value &&
+            matches_prefix(src.get_ip_addr().get_in_addr(), r.m_scope.m_source,
+                           r.m_scope.m_source_prefix) &&
             matches_prefix(dst.get_ip_addr().get_in_addr(),
-                           r.destination.get_ip_addr().get_in_addr(), r.scope.destination_prefix) &&
-            (!r.additional ||
+                           r.m_destination.get_ip_addr().get_in_addr(),
+                           r.m_scope.m_destination_prefix) &&
+            (!r.m_additional ||
              (packet->rx.tcp.p_tcp_h->syn && !packet->rx.tcp.p_tcp_h->ack &&
               !packet->rx.tcp.p_tcp_h->rst))) {
             return &r;
@@ -36,7 +37,7 @@ const tcp_syn_admission *rfs_tcp_shared::select(const mem_buf_desc_t *packet) co
 
 rfs_tcp_shared::~rfs_tcp_shared()
 {
-    for (const auto &r : registrations) {
-        r.ring->withdraw_tcp_registration(r);
+    for (const auto &r : m_registrations) {
+        r.m_ring->withdraw_tcp_registration(r);
     }
 }

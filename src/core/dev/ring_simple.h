@@ -36,6 +36,8 @@ class ring_simple : public ring_slave {
 public:
     ring_simple(int if_index, ring *parent, bool use_locks);
     virtual ~ring_simple();
+    // Return the receive queue used by this ring. Steering diagnostics record its address
+    // to associate listener and child rules with the same hardware queue.
     const hw_queue_rx *get_hw_rx_queue() const { return m_hqrx; }
 
     bool request_notification(cq_type_t cq_type) override;

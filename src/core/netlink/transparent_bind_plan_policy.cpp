@@ -24,6 +24,8 @@ void append_address(rule &r, field key, uint32_t address, uint32_t mask, bool in
 namespace {
 constexpr unsigned max_output = 4096;
 constexpr unsigned max_states = 131072;
+// Represent an inclusive range of IPv4 addresses or ports in host byte order. The evaluator
+// intersects and splits these ranges as it follows the firewall rules.
 struct interval {
     // First value in this inclusive interval, in host byte order. The splitter uses it to
     // calculate the lower boundary of an intersection.
@@ -32,17 +34,19 @@ struct interval {
     // preserve the values above a match.
     uint32_t m_hi = UINT32_MAX;
 };
+// Describe packets that share one path through the rules. Each packet must meet all address,
+// port, and ingress interface restrictions in this region.
 struct region {
-    // src holds the possible IPv4 client addresses on this path. Source tests narrow this
+    // m_src holds the possible IPv4 client addresses on this path. Source tests narrow this
     // interval.
-    // dst holds the possible service addresses on this path. Destination tests narrow this
+    // m_dst holds the possible service addresses on this path. Destination tests narrow this
     // interval.
     interval m_src, m_dst;
     // TCP destination ports still possible on this path. Evaluation starts with every port
     // from 1 through 65535.
     interval m_ports {1, UINT16_MAX};
     // Exact ingress interface for this path. An empty name covers all interfaces except the
-    // names in excluded_ifaces.
+    // names in m_excluded_ifaces.
     std::string m_iface;
     // Interface names removed from a wildcard region by earlier conditions. The evaluator
     // uses these exclusions when it follows later rules and compares possible hook orders.
@@ -91,6 +95,8 @@ void split(const region &in, const condition &c, std::vector<region> &hit,
     }
 }
 
+// Represent one IPv4 network that fits entirely inside an address interval. One or more
+// of these networks can cover the interval exactly in the final steering entries.
 struct prefix {
     // First IPv4 address of a CIDR block, in network byte order. The compiler puts this
     // address into a source or destination selector.
@@ -115,6 +121,8 @@ std::vector<prefix> prefixes(interval ip)
     }
     return result;
 }
+// Remember the current position in one chain. A jump keeps the caller frame on the stack
+// so a return can resume evaluation at the rule after the jump.
 struct frame {
     // Chain currently executing at this level of a jump. The evaluator borrows the chain from
     // the decoded tables for the duration of compilation.
@@ -123,6 +131,8 @@ struct frame {
     // resume here when the called chain returns.
     size_t m_pc = 0;
 };
+// Keep the position and packet region for one path through prerouting. If a condition
+// splits the packets, each resulting region can continue from the same rule position.
 struct cursor {
     // Packets that took this path through the rules. Each test narrows or splits this region
     // before evaluation continues.
@@ -138,6 +148,8 @@ struct cursor {
     const rule *m_owner = nullptr;
 };
 
+// Associate a completed packet region with its final redirect decision. The evaluator compares
+// these decisions across possible orders of hooks that have equal priority.
 struct terminal_match {
     // Packets that reach the end of this path. The scanner keeps the port interval intact
     // until it has compared the results of all possible hook orders.
@@ -314,6 +326,8 @@ void combine_fixed_exceptions(std::vector<terminal_match> &matches)
     }
 }
 
+// Follow the decoded prerouting chains for IPv4 TCP packets. Build listener entries for
+// packet regions whose final TPROXY target is the same in every evaluated hook order.
 class evaluator {
     // Decoded nftables and legacy chains for this snapshot. The evaluator borrows them to find
     // base chains and jump targets.
@@ -336,6 +350,8 @@ class evaluator {
     // paths when it reaches its work limit.
     size_t m_states = 0;
 
+    // Mark the result unsupported and keep the reason in the diagnostic text. Limit the
+    // size of the text when several paths report different problems.
     void reject(const std::string &why)
     {
         m_result.m_status = transparent_bind_plan_status::unsupported;
@@ -353,6 +369,8 @@ class evaluator {
             m_result.m_diagnostic += why + "\n";
         }
     }
+    // Save the final owner and move the packet region into the results for this hook order.
+    // Keep kernel-owned regions as well when another hook order must be compared.
     void record(region &scope, const rule *owner)
     {
         if (owner || m_compare_orders) {
@@ -365,6 +383,8 @@ class evaluator {
             m_terminal.push_back({std::move(scope), owner});
         }
     }
+    // Compare the current hook order with earlier orders. Split differing region boundaries
+    // at their intersections and mark regions whose final target depends on hook order.
     void common_outcome(std::vector<terminal_match> &proven, const std::string &priorities)
     {
         const auto less = [](const terminal_match &a, const terminal_match &b) {
@@ -416,6 +436,8 @@ class evaluator {
         }
         proven.swap(common);
     }
+    // Charge one evaluation step and check the number of pending paths. If a limit is
+    // exceeded, discard the pending paths and completed regions for this order.
     bool budget()
     {
         if (++m_states <= max_states && m_pending.size() < max_rules) {
@@ -426,6 +448,8 @@ class evaluator {
         m_terminal.clear();
         return false;
     }
+    // Convert one resolved region to source and destination prefixes and wire ports for
+    // its listener. Check the full expansion against the entry limit before adding it.
     void emit(const region &r, const rule &owner)
     {
         if (!r.m_excluded_ifaces.empty()) {
@@ -462,6 +486,8 @@ class evaluator {
             }
         }
     }
+    // Apply the rule action to packets that passed its conditions. Queue the next position
+    // if evaluation continues, or record the packets that must stay on the kernel path.
     void route(cursor &at, const rule &r)
     {
         if (r.m_unknown || r.m_verdict == action::unsupported) {
@@ -507,6 +533,8 @@ class evaluator {
         m_pending.push_back(std::move(at));
     }
 
+    // Advance one pending path through a rule or chain boundary. Packets that miss the
+    // rule continue at the next rule. Packets that match follow its action.
     void step(cursor at)
     {
         if (at.m_stack.empty()) {
@@ -558,11 +586,15 @@ class evaluator {
     }
 
 public:
+    // Borrow the decoded chains for the duration of compilation. Start with an empty plan
+    // and record each restriction encountered while following the rules.
     explicit evaluator(const chains &tables)
         : m_all(tables)
     {
         m_result.m_status = transparent_bind_plan_status::complete;
     }
+    // Evaluate eligible prerouting chains in priority order, including the supported
+    // permutations of tied priorities. Emit the agreed redirects and return the plan.
     transparent_bind_plan run()
     {
         for (const auto &item : m_all) {
@@ -626,6 +658,8 @@ public:
     }
 
 private:
+    // Start with the full IPv4 TCP packet region and an empty chain stack. Follow all
+    // pending paths in the current hook order until they finish or the work limit is reached.
     void run_order()
     {
         m_terminal.clear();

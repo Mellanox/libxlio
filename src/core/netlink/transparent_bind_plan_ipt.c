@@ -12,12 +12,12 @@
                        __alignof__(struct xlio_##type) == __alignof__(struct type),                \
                    "iptables ABI mismatch: " #type)
 #define CHECK_OFFSET(type, member)                                                                 \
-    _Static_assert(offsetof(struct xlio_##type, member) == offsetof(struct type, member),          \
+    _Static_assert(offsetof(struct xlio_##type, m_##member) == offsetof(struct type, member),      \
                    "iptables ABI offset mismatch: " #type "." #member)
 #define CHECK_MEMBER(type, member)                                                                 \
     CHECK_OFFSET(type, member);                                                                    \
     _Static_assert(                                                                                \
-        sizeof(((struct xlio_##type *)0)->member) == sizeof(((struct type *)0)->member),           \
+        sizeof(((struct xlio_##type *)0)->m_##member) == sizeof(((struct type *)0)->member),       \
         "iptables ABI size mismatch: " #type "." #member)
 #define CHECK_VALUE(name) _Static_assert(XLIO_##name == name, "iptables ABI mismatch: " #name)
 

@@ -13,8 +13,12 @@
 #include <stdexcept>
 
 namespace {
+// Own a temporary file for one manual bind plan. Tests pass its path to the cache to
+// exercise the same file reader used at startup.
 class manual_file {
 public:
+    // Create an empty file with a unique name. Close the initial descriptor so tests and
+    // the cache can reopen the file by name.
     manual_file()
     {
         int fd = mkstemp(m_path);
@@ -23,7 +27,11 @@ public:
         }
         close(fd);
     }
+    // Remove the temporary file at the end of the test. A test can also remove it earlier
+    // to exercise a missing file.
     ~manual_file() { unlink(m_path); }
+    // Replace the file contents with the supplied text. Close the output stream before
+    // the cache opens the file.
     void write(const std::string &contents) { std::ofstream(m_path) << contents; }
     // Writable file name template that mkstemp replaces with a unique path. Tests pass this
     // path to the manual reader and remove the file after use.
