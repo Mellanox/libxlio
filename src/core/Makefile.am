@@ -79,6 +79,7 @@ libxlio_la_SOURCES := \
 	dev/l4_wire_port_claims.h \
 	dev/l4_wire_port_claims.cpp \
 	dev/l4_rx_steering.h \
+	dev/l4_rx_steering.cpp \
 	dev/tcp_rx_steering.cpp \
 	dev/tcp_rx_steering.h \
 	dev/tcp_rx_log.h \
