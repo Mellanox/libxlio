@@ -39,7 +39,7 @@ class ring_simple;
 #define MLX5_CQE_OWNER(op_own) ((op_own)&MLX5_CQE_OWNER_MASK)
 
 class cq_mgr_rx {
-    friend class rfs_tcp_conn_gro; // need for stats
+    friend class rfs_uc_tcp_gro; // need for stats
 
 public:
     enum buff_status_e {

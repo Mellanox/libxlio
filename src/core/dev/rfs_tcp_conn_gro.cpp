@@ -1,315 +1,150 @@
 /*
  * SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
- * Copyright (c) 2021-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
-#include "utils/bullseye.h"
-#include "dev/rfs_tcp_conn_gro.h"
-#include "dev/gro_mgr.h"
-#include "dev/ring_simple.h"
-#include <netinet/ip6.h>
-#include <sock/sockinfo_tcp.h>
-#include <proto/tls.h>
+#include "rfs_tcp_conn_gro.h"
+#include "tcp_rx_log.h"
+#include "core/sock/sockinfo_tcp.h"
 
-#define MODULE_NAME "rfs_tcp_conn_gro"
-
-#define TCP_H_LEN_NO_OPTIONS 5
-#define TCP_H_LEN_TIMESTAMP  8
-
-inline uint32_t ipv6_get_flowid(const struct ip6_hdr &p_ip6_h)
+rfs_tcp_conn_gro::rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match,
+                                   const tcp_syn_admission &admission, sockinfo_tcp *child)
+    : rfs_uc_tcp_gro(&flow, admission.m_ring, nullptr, FLOW_TAG_MASK)
+    , m_additional(admission.m_additional)
+    , m_owner(child)
+    , m_pending_listener(admission.m_listener)
+    , m_shared_match(&match)
+    , m_registration_id(admission.m_registration)
+    , m_worker(admission.m_worker)
 {
-    const uint8_t *raw = reinterpret_cast<const uint8_t *>(&(p_ip6_h.ip6_flow));
-    return ((static_cast<uint32_t>(raw[1] & 0xf) << 16) | (static_cast<uint32_t>(raw[2]) << 8) |
-            static_cast<uint32_t>(raw[3]));
+    if (admission.m_additional) {
+        vlog_printf(VLOG_DEBUG,
+                    "capture-syn client=%s original=%s registration=%lu ifindex=%d "
+                    "worker=%d rx_queue=%p\n",
+                    tcp_rx_log::peer(flow).c_str(), tcp_rx_log::service(flow).c_str(),
+                    admission.m_registration, admission.m_ring->get_if_index(), admission.m_worker,
+                    static_cast<ring_simple *>(admission.m_ring)->get_hw_rx_queue());
+    }
+    // Acquire the reference after all constructor work that can throw. Destruction
+    // balances this increment even when the ring cannot publish the exact tuple.
+    ++m_shared_match->m_rule.counter;
 }
 
-inline bool ipv4_check(const struct iphdr &p_ip_h)
+void rfs_tcp_conn_gro::log_exact(const char *action) const
 {
-    return (p_ip_h.ihl == IP_H_LEN_NO_OPTIONS);
-}
-
-inline bool ipv6_check(const struct ip6_hdr &p_ip6_h)
-{
-    return (likely(0U == ipv6_get_flowid(p_ip6_h)) && likely(p_ip6_h.ip6_nxt == IPPROTO_TCP));
-}
-
-bool rfs_tcp_conn_gro::dispatch_established(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info,
-                                            void *pv_fd_ready_array /* = NULL */)
-{
-    auto *ring = get_ring_simple();
-    struct iphdr *p_ip_h = p_rx_pkt_mem_buf_desc_info->rx.tcp.p_ip4_h;
-    struct ip6_hdr *p_ip6_h = p_rx_pkt_mem_buf_desc_info->rx.tcp.p_ip6_h;
-    struct tcphdr *p_tcp_h = p_rx_pkt_mem_buf_desc_info->rx.tcp.p_tcp_h;
-    uint16_t explicit_hdr_len; // L3 header size is not included in IPv6 payload field.
-    uint16_t tot_len;
-
-#ifdef DEFINED_UTLS
-    /* Do not allow packets with HW TLS RX Resync into GRO.
-     * To avoid the need to propagate that information to the socket.
-     * The resync flag could be on any packet inside a big GRO.
-     */
-    if (p_rx_pkt_mem_buf_desc_info->rx.tls_decrypted == TLS_RX_RESYNC) {
-        goto out;
-    }
-#endif
-
-    if (!m_b_active) {
-        if (!m_b_reserved && ring->m_gro_mgr.is_stream_max()) {
-            goto out;
-        }
-    }
-
-    if (p_ip_h->version == 4) {
-        if (unlikely(!ipv4_check(*p_ip_h))) {
-            goto out;
-        }
-
-        // For IPv4 the header len is included in the tot_len.
-        explicit_hdr_len = 0U;
-
-        // For IPv4 we keep tracking in GRO the tot-len including the header size.
-        tot_len = ntohs(p_ip_h->tot_len);
-    } else {
-        if (unlikely(!ipv6_check(*p_ip6_h))) {
-            goto out;
-        }
-
-        // For IPv6 the header len is NOT included in the ip6_plen.
-        explicit_hdr_len = IP6_H_LEN_BYTES_NO_EXT;
-
-        // For IPv6 we keep tracking in GRO the tot-len without the header size.
-        tot_len = ntohs(p_ip6_h->ip6_plen);
-    }
-
-    if (unlikely(!tcp_check(p_rx_pkt_mem_buf_desc_info, p_tcp_h))) {
-        goto out;
-    }
-
-    if (unlikely(!m_b_active)) {
-        if (!m_b_reserved) {
-            m_b_reserved = ring->m_gro_mgr.reserve_stream(this);
-        }
-        init_gro_desc(p_rx_pkt_mem_buf_desc_info, tot_len, p_tcp_h);
-        m_b_active = true;
-    } else {
-        if ((ntohl(p_tcp_h->seq) != m_gro_desc.next_seq) || !timestamp_check(p_tcp_h)) {
-            goto out;
-        }
-
-        void *payload_ptr = reinterpret_cast<u8_t *>(p_rx_pkt_mem_buf_desc_info->p_buffer) +
-            p_rx_pkt_mem_buf_desc_info->rx.n_transport_header_len + explicit_hdr_len + tot_len -
-            p_rx_pkt_mem_buf_desc_info->rx.sz_payload;
-
-        if (!add_packet(p_rx_pkt_mem_buf_desc_info, payload_ptr, p_tcp_h)) {
-            goto out;
-        }
-
-        // Flush GRO packet immediately in case total number of aggregated packets exceeds limit
-        if (m_gro_desc.buf_count >= m_n_buf_max) {
-            flush_gro_desc(pv_fd_ready_array);
-        }
-    }
-
-    return true;
-
-out:
-    if (likely(m_b_active)) {
-        flush_gro_desc(pv_fd_ready_array);
-    }
-
-    cq_stats_t &cq_stats = *ring->m_p_cq_mgr_rx->m_p_cq_stat;
-    cq_stats.n_rx_gro_packets++;
-    cq_stats.n_rx_gro_frags += 1;
-    cq_stats.n_rx_gro_bytes += p_rx_pkt_mem_buf_desc_info->lwip_pbuf.tot_len;
-
-    return rfs_uc::rx_dispatch_packet(p_rx_pkt_mem_buf_desc_info, pv_fd_ready_array);
-}
-
-bool rfs_tcp_conn_gro::add_packet(mem_buf_desc_t *mem_buf_desc, void *payload_ptr, tcphdr *p_tcp_h)
-{
-    uint32_t ip_tot_len = m_gro_desc.ip_tot_len + mem_buf_desc->rx.sz_payload;
-
-    /* Do not aggregate packet if total payload exceeds ip_tot_len maximum value */
-    if (ip_tot_len >= m_n_byte_max) {
-        return false;
-    }
-
-    m_gro_desc.buf_count++;
-    m_gro_desc.ip_tot_len = (uint16_t)ip_tot_len;
-    m_gro_desc.next_seq += mem_buf_desc->rx.sz_payload;
-    m_gro_desc.wnd = p_tcp_h->window;
-    m_gro_desc.ack = p_tcp_h->ack_seq;
-
-    uint32_t *topt;
-    if (m_gro_desc.ts_present) {
-        topt = (uint32_t *)(p_tcp_h + 1);
-        m_gro_desc.tsecr = *(topt + 2);
-    }
-
-    mem_buf_desc->reset_ref_count();
-
-    mem_buf_desc->lwip_pbuf.len = mem_buf_desc->lwip_pbuf.tot_len = mem_buf_desc->rx.sz_payload;
-    mem_buf_desc->lwip_pbuf.ref = 1;
-    mem_buf_desc->lwip_pbuf.next = nullptr;
-    mem_buf_desc->lwip_pbuf.payload = payload_ptr;
-
-    m_gro_desc.p_last->lwip_pbuf.next = &mem_buf_desc->lwip_pbuf;
-    m_gro_desc.p_last->p_next_desc = nullptr;
-    mem_buf_desc->p_prev_desc = m_gro_desc.p_last;
-    m_gro_desc.p_last = mem_buf_desc;
-
-    return true;
-}
-
-void rfs_tcp_conn_gro::release_gro()
-{
-    if (m_b_reserved) {
-        get_ring_simple()->m_gro_mgr.remove_stream(this);
+    if (m_additional) {
+        vlog_printf(VLOG_DEBUG,
+                    "capture-exact action=%s client=%s original=%s rule=%p rx_queue=%p priority=%u "
+                    "src_mask=%#x dst_mask=%#x src_port_mask=%u dst_port_mask=%u\n",
+                    action, tcp_rx_log::peer(m_flow_tuple).c_str(),
+                    tcp_rx_log::service(m_flow_tuple).c_str(), m_rfs_flow,
+                    static_cast<ring_simple *>(m_p_ring)->get_hw_rx_queue(), m_priority,
+                    m_match_mask.src.ipv4, m_match_mask.dst.ipv4, m_match_mask.src_port,
+                    m_match_mask.dst_port);
     }
 }
 
-void rfs_tcp_conn_gro::flush(void *pv_fd_ready_array)
+void rfs_tcp_conn_gro::retire()
 {
-    // The receive callback can retire this RFS during the flush.
-    retain_dispatch();
-    m_b_reserved = false;
-    flush_gro_desc(pv_fd_ready_array);
+    if (m_owner->get_rfs_ptr() == this) {
+        m_owner->set_rfs_ptr(nullptr);
+    }
+    release_gro();
     release_dispatch();
 }
 
-struct __attribute__((packed)) tcphdr_ts {
-    tcphdr p_tcp_h;
-    uint32_t popts[3];
-};
-
-void rfs_tcp_conn_gro::flush_gro_desc(void *pv_fd_ready_array)
+void rfs_tcp_conn_gro::release_dispatch()
 {
-    if (!m_b_active) {
-        return;
-    }
-
-    auto *ring = get_ring_simple();
-    if (m_gro_desc.buf_count > 1) {
-        if (m_gro_desc.p_first->rx.tcp.p_ip4_h->version == 4) {
-            m_gro_desc.p_first->rx.tcp.p_ip4_h->tot_len = htons(m_gro_desc.ip_tot_len);
-        } else {
-            m_gro_desc.p_first->rx.tcp.p_ip6_h->ip6_plen = htons(m_gro_desc.ip_tot_len);
-        }
-        m_gro_desc.p_tcp_h->ack_seq = m_gro_desc.ack;
-        m_gro_desc.p_tcp_h->window = m_gro_desc.wnd;
-
-        if (m_gro_desc.ts_present) {
-            tcphdr_ts *p_tcp_ts_h = (tcphdr_ts *)m_gro_desc.p_tcp_h;
-            p_tcp_ts_h->popts[2] = m_gro_desc.tsecr;
-        }
-
-        m_gro_desc.p_first->lwip_pbuf.gro = 1;
-
-        m_gro_desc.p_first->lwip_pbuf.tot_len = m_gro_desc.p_first->lwip_pbuf.len =
-            (m_gro_desc.p_first->sz_data - m_gro_desc.p_first->rx.n_transport_header_len);
-        m_gro_desc.p_first->lwip_pbuf.ref = 1;
-        m_gro_desc.p_first->lwip_pbuf.payload =
-            (u8_t *)(m_gro_desc.p_first->p_buffer + m_gro_desc.p_first->rx.n_transport_header_len);
-
-        for (mem_buf_desc_t *p_desc = m_gro_desc.p_last; p_desc != m_gro_desc.p_first;
-             p_desc = p_desc->p_prev_desc) {
-            p_desc->p_prev_desc->lwip_pbuf.tot_len += p_desc->lwip_pbuf.tot_len;
-        }
-    }
-
-    __log_func("Rx LRO TCP segment info: src_port=%d, dst_port=%d, flags='%s%s%s%s%s%s' seq=%u, "
-               "ack=%u, win=%u, ip_tot_len=%u, num_bufs=%u",
-               ntohs(m_gro_desc.p_tcp_h->source), ntohs(m_gro_desc.p_tcp_h->dest),
-               m_gro_desc.p_tcp_h->urg ? "U" : "", m_gro_desc.p_tcp_h->ack ? "A" : "",
-               m_gro_desc.p_tcp_h->psh ? "P" : "", m_gro_desc.p_tcp_h->rst ? "R" : "",
-               m_gro_desc.p_tcp_h->syn ? "S" : "", m_gro_desc.p_tcp_h->fin ? "F" : "",
-               ntohl(m_gro_desc.p_tcp_h->seq), ntohl(m_gro_desc.p_tcp_h->ack_seq),
-               ntohs(m_gro_desc.p_tcp_h->window), m_gro_desc.ip_tot_len, m_gro_desc.buf_count);
-
-    cq_stats_t &cq_stats = *ring->m_p_cq_mgr_rx->m_p_cq_stat;
-    cq_stats.n_rx_gro_packets++;
-    cq_stats.n_rx_gro_frags += m_gro_desc.buf_count;
-    cq_stats.n_rx_gro_bytes += m_gro_desc.p_first->lwip_pbuf.tot_len;
-
-    auto *first = m_gro_desc.p_first;
-    m_b_active = false;
-    if (!rfs_uc::rx_dispatch_packet(first, pv_fd_ready_array)) {
-        ring->reclaim_recv_buffers_no_lock(first);
+    if (!--m_dispatch_refs) {
+        delete this;
     }
 }
 
-void rfs_tcp_conn_gro::init_gro_desc(mem_buf_desc_t *mem_buf_desc, uint16_t ip_tot_len_pkt,
-                                     tcphdr *p_tcp_h)
+rfs_tcp_conn_gro::~rfs_tcp_conn_gro()
 {
-    m_gro_desc.p_first = m_gro_desc.p_last = mem_buf_desc;
-    m_gro_desc.buf_count = 1;
-    m_gro_desc.p_tcp_h = p_tcp_h;
-    m_gro_desc.ip_tot_len = ip_tot_len_pkt;
-    m_gro_desc.ack = p_tcp_h->ack_seq;
-    m_gro_desc.next_seq = ntohl(p_tcp_h->seq) + mem_buf_desc->rx.sz_payload;
-    m_gro_desc.wnd = p_tcp_h->window;
-    m_gro_desc.ts_present = 0;
-    if (p_tcp_h->doff == TCP_H_LEN_TIMESTAMP) {
-        uint32_t *topt = (uint32_t *)(p_tcp_h + 1);
-        m_gro_desc.ts_present = 1;
-        m_gro_desc.tsval = *(topt + 1);
-        m_gro_desc.tsecr = *(topt + 2);
+    if (m_rfs_flow) {
+        log_exact("release");
+    }
+    if (m_shared_match) {
+        m_p_ring->release_listener_match(*m_shared_match);
     }
 }
 
-bool rfs_tcp_conn_gro::tcp_check(mem_buf_desc_t *mem_buf_desc, tcphdr *p_tcp_h)
+bool rfs_tcp_conn_gro::promote()
 {
-    if (mem_buf_desc->rx.sz_payload == 0) {
+    if (!m_pending_listener) {
+        return true;
+    }
+    if (!add_sink(m_owner)) {
         return false;
     }
-
-    if (p_tcp_h->urg || !p_tcp_h->ack || p_tcp_h->rst || p_tcp_h->syn || p_tcp_h->fin) {
-        return false;
-    }
-
-    if (p_tcp_h->doff != TCP_H_LEN_NO_OPTIONS && p_tcp_h->doff != TCP_H_LEN_TIMESTAMP) {
-        return false;
-    }
-
-    // Set PCB once here since in constructor we don't have sockinfo yet
-    if (unlikely(!m_pcb)) {
-        sockinfo_tcp *sock = dynamic_cast<sockinfo_tcp *>(get_first_sink());
-        if (unlikely(!sock)) {
-            __log_err("sockinfo_tcp is null, can't check for already received packets");
-            return true;
+    if (!safe_mce_sys().tcp_3t_rules) {
+        bool created;
+        try {
+            created = create_flow();
+        } catch (const std::bad_alloc &) {
+            // If debug formatting failed after create_flow published the rule, keep it.
+            created = m_rfs_flow != nullptr;
         }
-        m_pcb = sock->get_pcb();
+        if (!created) {
+            del_sink(m_owner);
+            return false;
+        }
+        m_p_ring->release_listener_match(*m_shared_match);
+        m_shared_match = nullptr;
+        log_exact("install");
     }
-
-    // Dont accumulate packets that already received before
-    if (TCP_SEQ_LT(ntohl(p_tcp_h->seq) + mem_buf_desc->rx.sz_payload - 1, m_pcb->rcv_nxt)) {
-        return false;
+    m_pending_listener = nullptr;
+    m_owner->set_rfs_ptr(this);
+    if (m_additional) {
+        vlog_printf(VLOG_DEBUG,
+                    "capture-promote client=%s original=%s registration=%lu fd=%d "
+                    "worker=%d rx_queue=%p steering=%s\n",
+                    tcp_rx_log::peer(m_flow_tuple).c_str(),
+                    tcp_rx_log::service(m_flow_tuple).c_str(), m_registration_id, m_owner->get_fd(),
+                    m_worker, static_cast<ring_simple *>(m_p_ring)->get_hw_rx_queue(),
+                    m_shared_match ? "3t" : "5t");
     }
-
     return true;
 }
 
-bool rfs_tcp_conn_gro::timestamp_check(tcphdr *p_tcp_h)
+bool rfs_tcp_conn_gro::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
 {
-    if (p_tcp_h->doff == TCP_H_LEN_TIMESTAMP) {
-        uint32_t *topt = (uint32_t *)(p_tcp_h + 1);
-        if (*topt !=
-            htonl((TCPOPT_NOP << 24) | (TCPOPT_NOP << 16) | (TCPOPT_TIMESTAMP << 8) |
-                  TCPOLEN_TIMESTAMP)) {
-            return false;
-        }
-
-        topt++;
-
-        if (ntohl(*topt) < ntohl(m_gro_desc.tsval)) {
-        }
-
-        topt++;
-
-        if (*topt == 0) {
-            return false;
-        }
+    // A child in TIME_WAIT can receive a new SYN after the application closes its listener.
+    // The lwIP reuse callback would then use pcb->listen_sock to access the listener object.
+    // XLIO may already have deleted that object.
+    // Drop the SYN if the original registration is gone. This keeps the callback from using
+    // a dangling pointer. A replacement listener misses the SYN, so a client that reuses
+    // the same tuple can time out while the old child remains in TIME_WAIT.
+    // This is better than a seg fault.
+    if (unlikely(packet->rx.tcp.p_tcp_h->syn) && !m_pending_listener &&
+        !m_p_ring->has_tcp_registration(m_registration_id)) {
+        return false;
     }
-    return true;
+    if (m_additional && !m_pending_listener && packet->rx.sz_payload) {
+        vlog_printf(VLOG_DEBUG, "capture-rx client=%s original=%s fd=%d bytes=%zu\n",
+                    tcp_rx_log::peer(m_flow_tuple).c_str(),
+                    tcp_rx_log::service(m_flow_tuple).c_str(), m_owner->get_fd(),
+                    static_cast<size_t>(packet->rx.sz_payload));
+    }
+    retain_dispatch();
+    bool keep;
+    if (!m_pending_listener) {
+        keep = safe_mce_sys().gro_streams_max ? rfs_uc_tcp_gro::rx_dispatch_packet(packet, ready)
+                                              : rfs_uc::rx_dispatch_packet(packet, ready);
+    } else {
+        packet->reset_ref_count();
+        keep = m_pending_listener->rx_input_cb(packet, ready);
+    }
+    // A terminal handshake error can retire this RFS inside the callback.
+    release_dispatch();
+    return keep;
+}
+
+void rfs_tcp_conn_gro::flush(void *ready)
+{
+    retain_dispatch();
+    rfs_uc_tcp_gro::flush(ready);
+    release_dispatch();
 }

@@ -1,85 +1,83 @@
 /*
  * SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
- * Copyright (c) 2021-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
-#ifndef RFS_TCP_CONN_GRO_H
-#define RFS_TCP_CONN_GRO_H
+#ifndef XLIO_RFS_TCP_CONN_GRO_H
+#define XLIO_RFS_TCP_CONN_GRO_H
 
-#include "dev/rfs_tcp_conn.h"
-#include "dev/ring_simple.h"
-#include <netinet/tcp.h>
+#include "dev/rfs_uc_tcp_gro.h"
+#include "dev/tcp_rx_steering.h"
 
-#define IP_H_LEN_NO_OPTIONS    5
-#define IP6_H_LEN_BYTES_NO_EXT 40
+// Deliver packets for a connection admitted by a listener registration. The base
+// class processes established packets when the ring enables GRO.
+class rfs_tcp_conn_gro final : public rfs_uc_tcp_gro {
+    // True if the SYN arrived through an additional transparent rule. Keep this flag
+    // for diagnostic messages after a 5T child releases its shared rule.
+    bool m_additional = false;
 
-// ip_tot_len:
-//     For IPv4, includes the header len and payload.
-//     For IPv6, includes only the payload.
-struct gro_mem_buf_desc {
-    mem_buf_desc_t *p_first;
-    mem_buf_desc_t *p_last;
-    tcphdr *p_tcp_h;
-    uint32_t buf_count;
-    uint32_t next_seq;
-    uint32_t ack;
-    uint32_t ts_present;
-    uint32_t tsval;
-    uint32_t tsecr;
-    uint16_t ip_tot_len;
-    uint16_t wnd;
-} typedef gro_mem_buf_desc_t;
-
-// Combine consecutive TCP data segments from one connection before delivery to the socket.
-// The base connection handles the handshake. Only established traffic enters the GRO stream.
-class rfs_tcp_conn_gro final : public rfs_tcp_conn {
 public:
-    // Use the connection constructors for ordinary flows and for children of registered
-    // listeners. Each GRO stream uses the limits of its own receive ring.
-    using rfs_tcp_conn::rfs_tcp_conn;
+    // Hold the registered flow while a socket callback consumes the batch.
+    void flush(void *ready) override;
 
-    // End the batch reservation and deliver buffered segments. Keep the flow alive while
-    // the socket callback runs because it can retire this connection.
-    void flush(void *pv_fd_ready_array);
+    // Create the software flow for a pending child on the ring that admitted its SYN.
+    // Hold one reference to the shared hardware rule and direct handshake packets to the listener.
+    rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match, const tcp_syn_admission &admission,
+                     sockinfo_tcp *child);
+
+    // Release any shared rule that the connection still uses. The base class releases
+    // the exact NIC rule if promotion installed one.
+    ~rfs_tcp_conn_gro() override;
+
+    // Switch packet delivery to the child after the handshake. In 5-tuple mode, install
+    // the exact rule first. Return false if the child sink or its rule cannot be installed.
+    bool promote();
+
+    // Clear the socket reference to this flow, flush any GRO stream and release the map
+    // reference. An active receive callback can still hold the flow until it returns.
+    void retire();
+
+    // Send handshake packets to the listener and established packets to the child sink.
+    // Hold a reference during delivery because the callback can remove this flow.
+    bool rx_dispatch_packet(mem_buf_desc_t *packet, void *ready) override;
+
+    // Child socket for this exact wire tuple. The ring checks the owner before promotion or
+    // removal. After promotion the child receives packets directly.
+    sockinfo_tcp *m_owner = nullptr;
 
 private:
-    // Append an eligible packet to the current aggregate or start a new aggregate. Flush
-    // buffered data before sending an ineligible packet to the socket to preserve order.
-    bool dispatch_established(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array) override;
+    // Hold the flow across a receive callback. The callback can remove the exact tuple
+    // from the ring and release the reference that the map held.
+    void retain_dispatch() { ++m_dispatch_refs; }
 
-    // Remove the batch reservation during retirement. The GRO manager flushes the stream
-    // before the last reference to the connection is released.
-    void release_gro() override;
+    // Release one map or callback reference. Delete the flow when the last reference is released.
+    void release_dispatch();
 
-    // Set the headers and lengths for the aggregate, then send it to the socket. Return
-    // the buffers to the ring if the socket does not retain them.
-    inline void flush_gro_desc(void *pv_fd_ready_array);
+    // The listener receives handshake packets while this pointer is set. Promotion
+    // clears it after the child sink and any required exact hardware rule are ready.
+    sockinfo_tcp *m_pending_listener = nullptr;
 
-    // Append this payload buffer and advance the expected TCP sequence number. Return false
-    // without appending if the resulting aggregate would reach the byte limit.
-    inline bool add_packet(mem_buf_desc_t *mem_buf_desc, void *payload_ptr, tcphdr *p_tcp_h);
+    // The ring owns this match. A non-null pointer holds one hardware reference.
+    // A 3T child keeps it until destruction. A 5T child releases it after its exact
+    // rule is ready. Listener withdrawal can then proceed independently of the child.
+    shared_match *m_shared_match = nullptr;
 
-    // Start an aggregate with this packet. Save its header, sequence range, length and
-    // timestamp fields for use when the next segment arrives.
-    inline void init_gro_desc(mem_buf_desc_t *mem_buf_desc, uint16_t ip_tot_len_pkt,
-                              tcphdr *p_tcp_h);
+    // Identifies the listener registration that admitted the SYN. On a later SYN the
+    // ring checks this ID even if another listener now uses the same hardware match.
+    uint64_t m_registration_id = 0;
 
-    // Check the TCP flags, payload and option length before aggregation. Use the socket
-    // receive sequence to exclude segments that it has already received in full.
-    inline bool tcp_check(mem_buf_desc_t *mem_buf_desc, tcphdr *p_tcp_h);
+    // Identifies the Envoy worker that admitted this connection. The promotion log
+    // uses this value after the listener has finished the handshake. Other callers use -1.
+    int m_worker = -1;
 
-    // Check the option layout and echoed timestamp before appending a segment with TCP
-    // timestamps. Segments without a timestamp option pass this check.
-    inline bool timestamp_check(tcphdr *p_tcp_h);
+    // The exact map holds one reference. Each active receive callback holds another.
+    // Removing the entry releases the map reference. The last callback can then delete the RFS.
+    unsigned m_dispatch_refs = 1;
 
-    bool m_b_active = false;
-    bool m_b_reserved = false;
-    struct gro_mem_buf_desc m_gro_desc {};
-    uint32_t m_n_buf_max = get_ring_simple()->m_gro_mgr.get_buf_max();
-    uint32_t m_n_byte_max =
-        get_ring_simple()->m_gro_mgr.get_byte_max() - get_ring_simple()->get_mtu();
-    struct tcp_pcb *m_pcb = nullptr;
+    // Log installation or release of an exact NIC rule for a transparent connection.
+    // Include the wire endpoints, queue and masks so the rule can be identified.
+    void log_exact(const char *action) const;
 };
 
-#endif /* RFS_TCP_CONN_GRO_H */
+#endif

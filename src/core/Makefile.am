@@ -85,8 +85,8 @@ libxlio_la_SOURCES := \
 	dev/tcp_rx_log.h \
 	dev/rfs_tcp_conn_gro.cpp \
 	dev/rfs_tcp_conn_gro.h \
-	dev/rfs_tcp_conn.cpp \
-	dev/rfs_tcp_conn.h \
+	dev/rfs_uc_tcp_gro.cpp \
+	dev/rfs_uc_tcp_gro.h \
 	dev/rfs_tcp_shared.cpp \
 	dev/rfs_tcp_shared.h \
 	dev/rfs.cpp \

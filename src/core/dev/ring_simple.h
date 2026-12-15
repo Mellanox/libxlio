@@ -245,7 +245,7 @@ public:
     friend class hw_queue_rx;
     friend class rfs;
     friend class rfs_uc;
-    friend class rfs_tcp_conn_gro;
+    friend class rfs_uc_tcp_gro;
     friend class rfs_mc;
     friend class ring_bond;
 

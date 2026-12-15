@@ -78,13 +78,6 @@ public:
     // which stores it in the ring's shared entry. Return null if installation fails.
     rfs_rule *create_listener_rule(const l4_rule_scope &scope, const sock_addr &key);
 
-    // Return the receive ring if this flow uses a simple ring. A GRO stream uses this
-    // ring to reserve aggregation space, update statistics and return receive buffers.
-    ring_simple *get_ring_simple() const { return m_p_ring_simple; }
-
-    // Return the first registered socket, or null if no socket is attached. A GRO stream
-    // reads this socket after attachment to get the TCP receive sequence number.
-    sockinfo *get_first_sink() const { return m_n_sinks_list_entries ? m_sinks_list[0] : nullptr; }
     uint32_t get_num_of_sinks() const { return m_n_sinks_list_entries; }
     virtual bool rx_dispatch_packet(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array) = 0;
     virtual void prepare_flow_spec_worker_thread_mode() = 0;
