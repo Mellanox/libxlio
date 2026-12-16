@@ -96,7 +96,7 @@ sockinfo::sockinfo(int fd, int domain, bool use_ring_locks)
         m_fd = m_rx_epfd;
     }
 
-    m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+    reset_ingress_ring_allocation();
 
     socket_stats_init();
 
@@ -275,7 +275,7 @@ void sockinfo::insert_epoll_event(uint64_t events)
 int sockinfo::set_ring_attr(xlio_ring_alloc_logic_attr *attr)
 {
     const bool ingress = (attr->comp_mask & XLIO_RING_ALLOC_MASK_RING_INGRESS) && attr->ingress;
-    const bool pinned = ingress && m_ring_alloc_logic_rx.is_ingress_pinned();
+    const bool pinned = ingress && is_ingress_ring_pinned();
     if (pinned &&
         (attr->ring_alloc_logic != m_ring_alloc_log_rx.get_ring_alloc_logic() ||
          ((attr->comp_mask & XLIO_RING_ALLOC_MASK_RING_USER_ID) &&
@@ -301,7 +301,7 @@ int sockinfo::set_ring_attr(xlio_ring_alloc_logic_attr *attr)
         if (set_ring_attr_helper(&m_ring_alloc_log_rx, attr)) {
             return SOCKOPT_NO_XLIO_SUPPORT;
         }
-        m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+        reset_ingress_ring_allocation();
 
         if (m_rx_nd_map.size()) {
             std::lock_guard<decltype(m_rx_migration_lock)> locker(m_rx_migration_lock);
@@ -333,7 +333,7 @@ void sockinfo::set_ring_logic_rx(ring_alloc_logic_attr ral)
 {
     if (m_rx_ring_map.empty()) {
         m_ring_alloc_log_rx = ral;
-        m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+        reset_ingress_ring_allocation();
         if (m_p_socket_stats) {
             m_p_socket_stats->ring_alloc_logic_rx = m_ring_alloc_log_rx.get_ring_alloc_logic();
             m_p_socket_stats->ring_user_id_rx = m_ring_alloc_logic_rx.calc_res_key_by_logic();
