@@ -13,10 +13,6 @@
 // Deliver packets for a connection admitted by a listener registration. The base
 // class processes established packets when the ring enables GRO.
 class rfs_tcp_conn_gro final : public rfs_uc_tcp_gro {
-    // True if the SYN arrived through an additional transparent rule. Keep this flag
-    // for diagnostic messages after a 5T child releases its shared rule.
-    bool m_additional = false;
-
 public:
     // Hold the registered flow while a socket callback consumes the batch.
     void flush(void *ready) override;
@@ -67,16 +63,11 @@ private:
     // ring checks this ID even if another listener now uses the same hardware match.
     uint64_t m_registration_id = 0;
 
-    // Identifies the Envoy worker that admitted this connection. The promotion log
-    // uses this value after the listener has finished the handshake. Other callers use -1.
-    int m_worker = -1;
-
     // The exact map holds one reference. Each active receive callback holds another.
     // Removing the entry releases the map reference. The last callback can then delete the RFS.
     unsigned m_dispatch_refs = 1;
 
-    // Log installation or release of an exact NIC rule for a transparent connection.
-    // Include the wire endpoints, queue and masks so the rule can be identified.
+    // Use the registration ID to correlate the exact NIC rule with the listener.
     void log_exact(const char *action) const;
 };
 
