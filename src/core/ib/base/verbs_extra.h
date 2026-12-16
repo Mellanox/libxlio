@@ -188,11 +188,9 @@ typedef struct mlx5dv_clock_info xlio_ibv_clock_info;
 
 // ibv_dm
 #ifdef DEFINED_IBV_DM
-#define xlio_ibv_alloc_dm(ctx, attr) ibv_alloc_dm(ctx, attr)
-#define xlio_ibv_free_dm(dm)         ibv_free_dm(dm)
-#define xlio_ibv_reg_dm_mr(mr)                                                                     \
-    ibv_reg_dm_mr((mr)->pd, (mr)->dm, 0, (mr)->length,                                             \
-                  IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_ZERO_BASED)
+#define xlio_ibv_alloc_dm(ctx, attr)   ibv_alloc_dm(ctx, attr)
+#define xlio_ibv_free_dm(dm)           ibv_free_dm(dm)
+#define xlio_ibv_reg_dm_mr(mr, access) ibv_reg_dm_mr((mr)->pd, (mr)->dm, 0, (mr)->length, (access))
 #define xlio_ibv_memcpy_dm(dm, attr)                                                               \
     ibv_memcpy_to_dm(dm, (attr)->dm_offset, (attr)->host_addr, (attr)->length)
 #define xlio_ibv_init_memcpy_dm(attr, src, head, size)                                             \
