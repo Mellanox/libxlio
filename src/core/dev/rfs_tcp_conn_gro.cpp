@@ -11,12 +11,10 @@
 rfs_tcp_conn_gro::rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match,
                                    const tcp_syn_admission &admission, sockinfo_tcp *child)
     : rfs_uc_tcp_gro(&flow, admission.m_ring, nullptr, FLOW_TAG_MASK)
-    , m_additional(admission.m_additional)
     , m_owner(child)
     , m_pending_listener(admission.m_listener)
     , m_shared_match(&match)
     , m_registration_id(admission.m_registration)
-    , m_worker(admission.m_worker)
 {
     if (admission.m_additional) {
         vlog_printf(VLOG_DEBUG,
@@ -33,16 +31,11 @@ rfs_tcp_conn_gro::rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match,
 
 void rfs_tcp_conn_gro::log_exact(const char *action) const
 {
-    if (m_additional) {
-        vlog_printf(VLOG_DEBUG,
-                    "capture-exact action=%s client=%s original=%s rule=%p rx_queue=%p priority=%u "
-                    "src_mask=%#x dst_mask=%#x src_port_mask=%u dst_port_mask=%u\n",
-                    action, tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), m_rfs_flow,
-                    static_cast<ring_simple *>(m_p_ring)->get_hw_rx_queue(), m_priority,
-                    m_match_mask.src.ipv4, m_match_mask.dst.ipv4, m_match_mask.src_port,
-                    m_match_mask.dst_port);
-    }
+    vlog_printf(VLOG_DEBUG,
+                "tcp-exact action=%s registration=%lu rule=%p priority=%u "
+                "src_mask=%#x dst_mask=%#x src_port_mask=%u dst_port_mask=%u\n",
+                action, m_registration_id, m_rfs_flow, m_priority, m_match_mask.src.ipv4,
+                m_match_mask.dst.ipv4, m_match_mask.src_port, m_match_mask.dst_port);
 }
 
 void rfs_tcp_conn_gro::retire()
@@ -97,15 +90,8 @@ bool rfs_tcp_conn_gro::promote()
     }
     m_pending_listener = nullptr;
     m_owner->set_rfs_ptr(this);
-    if (m_additional) {
-        vlog_printf(VLOG_DEBUG,
-                    "capture-promote client=%s original=%s registration=%lu fd=%d "
-                    "worker=%d rx_queue=%p steering=%s\n",
-                    tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), m_registration_id, m_owner->get_fd(),
-                    m_worker, static_cast<ring_simple *>(m_p_ring)->get_hw_rx_queue(),
-                    m_shared_match ? "3t" : "5t");
-    }
+    vlog_printf(VLOG_DEBUG, "tcp-promote registration=%lu fd=%d steering=%s\n", m_registration_id,
+                m_owner->get_fd(), m_shared_match ? "3t" : "5t");
     return true;
 }
 
@@ -121,12 +107,6 @@ bool rfs_tcp_conn_gro::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
     if (unlikely(packet->rx.tcp.p_tcp_h->syn) && !m_pending_listener &&
         !m_p_ring->has_tcp_registration(m_registration_id)) {
         return false;
-    }
-    if (m_additional && !m_pending_listener && packet->rx.sz_payload) {
-        vlog_printf(VLOG_DEBUG, "capture-rx client=%s original=%s fd=%d bytes=%zu\n",
-                    tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), m_owner->get_fd(),
-                    static_cast<size_t>(packet->rx.sz_payload));
     }
     retain_dispatch();
     bool keep;
