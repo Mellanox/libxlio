@@ -1,3 +1,17 @@
+Version 3.81.1-1:
+Date + Time 2026-12-16
+=============================================================
+Added:
+	- RM #5491022 Steer IPv4 TCP connections to IP_TRANSPARENT listeners using firewall rules or a manual bind plan
+	- RM #5392599 Reduce Envoy worker memory use by skipping redundant dup() records and removing records on close
+	- RM #5423513 Select the Envoy tuning profile automatically when Envoy workers are configured and honor explicit profile overrides
+
+Fixed:
+	- RM #5348529 Prevent epoll_wait() from starving level-triggered sockets when more are ready than maxevents allows
+	- RM #5397559 Prevent Envoy hangs on SIGINT by returning ready events and queued connections before reporting EINTR
+	- RM #5481298 Prevent SO_BINDTODEVICE from returning EINVAL for interface addresses beyond the first 4 KiB of a netlink reply
+	- RM #5472262 Prevent premature TCP close when the peer's zero receive window leaves the FIN unsent
+
 Version 3.81.0-1:
 Date + Time 2026-11-28
 =============================================================
