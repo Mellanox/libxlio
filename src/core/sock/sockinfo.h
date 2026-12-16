@@ -428,6 +428,23 @@ protected:
     int set_ring_attr_helper(ring_alloc_logic_attr *sock_attr, xlio_ring_alloc_logic_attr *attr);
     void set_ring_logic_rx(ring_alloc_logic_attr ral);
     void set_ring_logic_tx(ring_alloc_logic_attr ral);
+
+    // A new receive allocation starts with the configured migration policy and no pin.
+    void reset_ingress_ring_allocation()
+    {
+        m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+        m_ingress_ring_pinned = false;
+    }
+
+    // Keep listener registrations and pending children on the rings that receive their traffic.
+    void pin_ingress_ring()
+    {
+        m_ring_alloc_logic_rx.disable_migration();
+        m_ingress_ring_pinned = true;
+    }
+
+    bool is_ingress_ring_pinned() const { return m_ingress_ring_pinned; }
+
     void shutdown_rx();
     int modify_ratelimit(dst_entry *p_dst_entry, struct xlio_rate_limit_t &rate_limit);
     void move_descs(ring *p_ring, descq_t *toq, descq_t *fromq, bool own);
@@ -580,6 +597,10 @@ protected:
     bool m_is_xlio_socket = false;
     // Flag indicating if this is an XLIO socket terminat CB was called
     bool m_is_xlio_socket_terminated = false;
+
+    // When this flag is set, set_ring_attr() rejects requests that would move the socket
+    // to another receive ring. Disabling automatic migration alone permits such requests.
+    bool m_ingress_ring_pinned = false;
 
 public:
 #if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)

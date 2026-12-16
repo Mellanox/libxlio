@@ -418,7 +418,7 @@ void sockinfo_tcp::set_xlio_socket(const struct xlio_socket_attr *attr)
     m_ring_alloc_log_rx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_rx.set_user_id_key(reinterpret_cast<uint64_t>(m_p_group));
     m_ring_alloc_log_rx.set_use_locks(!!(m_p_group->get_flags() & XLIO_GROUP_FLAG_SAFE));
-    m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+    reset_ingress_ring_allocation();
 
     m_ring_alloc_log_tx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_tx.set_user_id_key(reinterpret_cast<uint64_t>(m_p_group));
@@ -451,7 +451,7 @@ void sockinfo_tcp::set_entity_context(entity_context *ctx)
     m_ring_alloc_log_rx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_rx.set_user_id_key(reinterpret_cast<uint64_t>(m_entity_context));
     m_ring_alloc_log_rx.set_use_locks(current_locks || is_safe_ctx);
-    m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+    reset_ingress_ring_allocation();
 
     m_ring_alloc_log_tx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_tx.set_user_id_key(reinterpret_cast<uint64_t>(m_entity_context));
@@ -3768,7 +3768,7 @@ bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
         l4_rx_device_selection::report_failure(m_fd);
     }
     if (local_ok && !m_rx_flow_map.empty()) {
-        m_ring_alloc_logic_rx.pin_ingress_ring();
+        pin_ingress_ring();
     }
     return local_ok;
 }
@@ -3804,7 +3804,7 @@ bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
         bool ok = admission.m_ring->attach_tcp_pending(flow, this, admission);
         lock_rx_q();
         if (ok) {
-            m_ring_alloc_logic_rx.pin_ingress_ring();
+            pin_ingress_ring();
             return true;
         }
         m_rx_flow_map.erase(flow);
