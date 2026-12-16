@@ -313,7 +313,8 @@ public:
                                 const sock_addr &destination, counter_and_ibv_flows *&record);
 
     // Look for a listener at the local address and port, at the wildcard address and port,
-    // then at the all-port key. Return the receive callback result when a registration matches.
+    // then at the all-port key. At the first key with a match, try eligible listeners until
+    // one consumes the packet or all decline it.
     bool dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready);
 
     // Publish the pending child under its exact wire tuple and hold the rule that admitted

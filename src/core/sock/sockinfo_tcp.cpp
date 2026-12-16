@@ -2962,8 +2962,6 @@ bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void 
 
     save_strq_stats(p_rx_pkt_mem_buf_desc_info->rx.strides_num);
 
-    m_iomux_ready_fd_array = (fd_array_t *)pv_fd_ready_array;
-
     if (unlikely(get_tcp_state(&m_pcb) == LISTEN)) {
         // Listen socket is always 3T and so rx.src/dst are set as part of no-flow-id path.
         pcb = get_syn_received_pcb(p_rx_pkt_mem_buf_desc_info->rx.src,
@@ -2975,16 +2973,17 @@ bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void 
             if (m_syn_received.size() >= (size_t)m_backlog &&
                 p_rx_pkt_mem_buf_desc_info->rx.tcp.p_tcp_h->syn) {
                 // TODO: consider check if we can now drain into Q of established
-                si_tcp_logdbg("SYN/CTL packet drop. established-backlog=%d (limit=%d)",
+                si_tcp_logdbg("Listener declined SYN. established-backlog=%d (limit=%d)",
                               (int)m_syn_received.size(), m_backlog);
                 unlock_tcp_con();
-                return false; // return without inc_ref_count() => packet will be dropped
+                return false; // Another matching listener can still accept this SYN.
             }
         }
     } else {
         pcb = &m_pcb;
     }
 
+    m_iomux_ready_fd_array = (fd_array_t *)pv_fd_ready_array;
     p_rx_pkt_mem_buf_desc_info->inc_ref_count();
     lwip_pbuf_init_custom(p_rx_pkt_mem_buf_desc_info);
 

@@ -13,9 +13,11 @@ bool matches_prefix(in_addr_t address, in_addr_t network, uint8_t length)
 }
 } // namespace
 
-const tcp_syn_admission *rfs_tcp_shared::select(const mem_buf_desc_t *packet) const
+const tcp_syn_admission *rfs_tcp_shared::select_next(const mem_buf_desc_t *packet,
+                                                     size_t &next) const
 {
-    for (const auto &r : m_registrations) {
+    while (next < m_registrations.size()) {
+        const tcp_syn_admission &r = m_registrations[next++];
         const auto &src = packet->rx.src;
         const auto &dst = packet->rx.dst;
         if ((ntohs(src.get_in_port()) & r.m_scope.m_worker_mask) == r.m_scope.m_worker_value &&

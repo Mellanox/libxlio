@@ -306,14 +306,23 @@ bool ring_slave::dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready)
             return it->second->rx_dispatch_packet(packet, ready);
         }
         additional_lookup |= candidate.get_ip_addr().is_anyaddr();
-        const auto *registration = listener->select(packet);
-        if (registration) {
-            // The callback can release a socket lock. Keep the identity by value and recheck
-            // the registration under the ring lock before publishing a pending child.
-            const tcp_syn_admission admission = *registration;
-            packet->reset_ref_count();
-            return admission.m_listener->rx_input_cb(packet, ready, &admission);
+        size_t next = 0;
+        const tcp_syn_admission *registration = listener->select_next(packet, next);
+        if (!registration) {
+            continue;
         }
+        packet->reset_ref_count();
+        do {
+            // Copy the registration before the callback can change the listener list.
+            const tcp_syn_admission admission = *registration;
+            if (admission.m_listener->rx_input_cb(packet, ready, &admission)) {
+                return true;
+            }
+            // A full listener declines the SYN before taking a reference or entering TCP.
+            registration = listener->select_next(packet, next);
+        } while (registration);
+        // This key matched. Do not send the SYN to a lower priority rule.
+        return false;
     }
     if (additional_lookup) {
         g_tuning_report_counters.m_transparent_software_misses.fetch_add(1,
