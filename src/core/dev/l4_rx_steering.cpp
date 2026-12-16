@@ -10,6 +10,18 @@
 #include "vlogger/vlogger.h"
 #include <algorithm>
 #include <cerrno>
+#include <mutex>
+
+namespace {
+bool first_unmatched_listener(in_addr_t ip, uint16_t port)
+{
+    // Workers share the process bind plan. Report each bound endpoint once.
+    static std::mutex lock;
+    static std::set<std::pair<in_addr_t, uint16_t>> warned;
+    std::lock_guard<std::mutex> guard(lock);
+    return warned.emplace(ip, port).second;
+}
+} //namespace
 
 int l4_rx_device_selection::prepare()
 {
@@ -32,7 +44,12 @@ void l4_rx_device_selection::select(const sock_addr &bound)
     const auto *device = ip
         ? g_p_net_device_table_mgr->get_net_device_val(ip_addr(bound.get_ip_addr(), AF_INET))
         : nullptr;
+    bool explicitly_empty = false;
     for (const auto &target_listener : plan->m_listeners) {
+        if (target_listener.m_entries.empty() && target_listener.m_target_ip == ip &&
+            target_listener.m_target_port == port) {
+            explicitly_empty = true;
+        }
         for (const auto &entry : target_listener.m_entries) {
             // Entries for another device do not participate in this listener's installation.
             if (ip &&
@@ -49,7 +66,7 @@ void l4_rx_device_selection::select(const sock_addr &bound)
             }
         }
     }
-    if (!has_additional_rules()) {
+    if (!has_additional_rules() && !explicitly_empty && first_unmatched_listener(ip, port)) {
         vlog_printf(VLOG_WARNING,
                     "No matching transparent bind plan entry for listener %s. "
                     "Only ordinary local bind rules will be installed.\n",
