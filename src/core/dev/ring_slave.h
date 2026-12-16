@@ -428,6 +428,9 @@ protected:
     template <typename KEY4T, typename KEY2T, typename HDR> friend class steering_handler;
 
 private:
+    // Allocate a unique ID for a TCP listener registration across all rings.
+    static uint64_t next_registration_id();
+
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
     uint8_t padding[50] = {};
