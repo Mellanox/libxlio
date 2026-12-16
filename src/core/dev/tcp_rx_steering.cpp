@@ -15,12 +15,12 @@
 #include <atomic>
 #include <algorithm>
 
-namespace {
-// All rings use this counter to assign registration IDs. Each ring holds its own receive lock,
-// so different rings can increment the counter at the same time. The atomic increment gives
-// each registration a unique ID.
-std::atomic<uint64_t> next_registration {1};
-} // namespace
+uint64_t ring_slave::next_registration_id()
+{
+    // Each ring has its own receive lock. Use one atomic counter across all rings.
+    static std::atomic<uint64_t> next_registration {1};
+    return next_registration++;
+}
 
 void tcp_syn_admission::log_pending_attach_failure(const flow_tuple &flow, int child_fd,
                                                    const char *reason,
@@ -198,7 +198,7 @@ bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
                         break;
                     }
                     regs.push_back({this, sink, scope, destination, iface.m_local,
-                                    next_registration++, worker, additional});
+                                    next_registration_id(), worker, additional});
                     m_active_registration_ids.insert(regs.back().m_registration);
                     if (additional) {
                         g_tuning_report_counters.m_transparent_registrations.fetch_add(
