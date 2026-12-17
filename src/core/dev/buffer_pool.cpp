@@ -38,7 +38,10 @@ buffer_pool *g_buffer_pool_tx = nullptr;
 // These buffer descriptors do not actually own a buffer.
 buffer_pool *g_buffer_pool_zc = nullptr;
 
-// inlining a function only help in case it come before using it...
+// Clean and publish one descriptor, updating the free count and TX/ZC batch index.
+// Caller holds m_lock, except during construction before the pool is published.
+// Generic returns and expansion use this helper, so they preserve the same list
+// layout as clean cache returns. RX keeps its existing prepend behavior.
 inline void buffer_pool::put_buffer_helper(mem_buf_desc_t *buff)
 {
 #if VLIST_DEBUG
@@ -55,15 +58,40 @@ inline void buffer_pool::put_buffer_helper(mem_buf_desc_t *buff)
         }
     }
 
-    buff->p_next_desc = m_p_head;
+    buff->p_next_desc = m_batch_size ? nullptr : m_p_head;
     assert(buff->lwip_pbuf.type != PBUF_ZEROCOPY || this == g_buffer_pool_zc ||
            g_buffer_pool_zc == NULL);
     free_lwip_pbuf(&buff->lwip_pbuf);
-    m_p_head = buff;
+    if (m_batch_size) {
+        // Extend the short suffix without disturbing any indexed batch.
+        if (m_remainder.tail) {
+            m_remainder.tail->p_next_desc = buff;
+        } else {
+            if (m_batches.empty()) {
+                m_p_head = buff;
+            } else {
+                m_batches.back().tail->p_next_desc = buff;
+            }
+            m_remainder.head = buff;
+        }
+        m_remainder.tail = buff;
+        // The count still excludes buff. Promote the suffix exactly when it fills B.
+        if (m_n_buffers % m_batch_size == m_batch_size - 1) {
+            assert(m_batches.size() < m_batches.capacity());
+            m_batches.push_back(m_remainder);
+            m_remainder = {};
+        }
+    } else {
+        m_p_head = buff;
+    }
     m_n_buffers++;
     m_p_bpool_stat->n_buffer_pool_size++;
 }
 
+// Allocate at least the requested buffers; heap allocation may round the count up.
+// Under m_lock (or unpublished construction), reserve the index for the new total
+// ownership before constructing/publishing descriptors. Failure publishes none.
+// This is the only path that may grow the TX/ZC batch vector's capacity.
 bool buffer_pool::expand(size_t count)
 {
     mem_buf_desc_t *desc;
@@ -93,6 +121,22 @@ bool buffer_pool::expand(size_t count)
         count = size / sizeof(mem_buf_desc_t);
     }
 
+    if (m_batch_size) {
+        // Reserve for every buffer the pool owns, including those currently in
+        // rings. Returns must never reallocate the index while holding m_lock.
+        if (count > SIZE_MAX - m_n_buffers_created ||
+            (m_n_buffers_created + count) / m_batch_size > m_batches.max_size()) {
+            return false;
+        }
+        try {
+            m_batches.reserve((m_n_buffers_created + count) / m_batch_size);
+        } catch (const std::bad_alloc &) {
+            return false;
+        }
+    }
+
+    // The ordinary insertion helper also forms batches from newly allocated buffers,
+    // including any partial remainder left by earlier returns or expansion.
     for (size_t i = 0; i < count; ++i) {
         pbuf_type type = (m_buf_size == 0 && m_p_bpool_stat->is_tx) ? PBUF_ZEROCOPY : PBUF_RAM;
         desc = new (desc_ptr) mem_buf_desc_t(data_ptr, m_buf_size, type);
@@ -122,17 +166,22 @@ void buffer_pool::free_tx_lwip_pbuf_custom(struct pbuf *p_buff)
     pool->put_buffers_thread_safe((mem_buf_desc_t *)p_buff);
 }
 
-buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_func,
-                         free_t free_func)
+// Copy the heap handles and initialize the local counters and free list.
+// TX and zero-copy pools use the configured batch size. RX pools disable indexing.
+// The caller cannot access the pool during construction. Expansion needs no lock.
+// The zero-copy pool starts empty and expands on its first buffer request.
+buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size,
+                         const xlio_allocator_heap &data_allocator,
+                         const xlio_allocator_heap &metadata_allocator)
     : m_lock("buffer_pool")
     , m_buf_size((buf_size + MCE_ALIGNMENT) & (~MCE_ALIGNMENT))
     , m_n_buffers(0)
     , m_n_buffers_created(0)
     , m_p_head(nullptr)
+    , m_batch_size(type == BUFFER_POOL_TX ? safe_mce_sys().ring_tx_bufs_compensate : 0)
     , m_b_degraded(false)
-    , m_allocator_data(m_buf_size ? xlio_allocator_heap(alloc_func, free_func, true)
-                                  : xlio_allocator_heap(false))
-    , m_allocator_metadata(false)
+    , m_allocator_data(data_allocator)
+    , m_allocator_metadata(metadata_allocator)
 {
     size_t initial_pool_size;
 
@@ -140,7 +189,6 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     memset(m_p_bpool_stat, 0, sizeof(*m_p_bpool_stat));
     m_p_bpool_stat->is_rx = type == BUFFER_POOL_RX;
     m_p_bpool_stat->is_tx = type == BUFFER_POOL_TX;
-    xlio_stats_instance_create_bpool_block(m_p_bpool_stat);
 
     if (type == BUFFER_POOL_RX) {
         m_compensation_level =
@@ -165,10 +213,11 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     print_val_tbl();
 }
 
+// Report outstanding descriptors. The heap registry owns the backing memory.
+// The caller must remove statistics publication before the destructor runs.
 buffer_pool::~buffer_pool()
 {
     __log_info_dbg("count %lu, missing %lu", m_n_buffers, m_n_buffers_created - m_n_buffers);
-    xlio_stats_instance_remove_bpool_block(m_p_bpool_stat);
 }
 
 void buffer_pool::register_memory(ib_ctx_handler *p_ib_ctx_h)
@@ -223,16 +272,37 @@ void buffer_pool::print_full_report(vlog_levels_t log_level, bool print_only_cri
     }
 }
 
+// Fetch an entire refill or leave pDeque unchanged. TX/ZC rounds up to full batches,
+// detaches a suffix of indexed batches under m_lock, then initializes descriptors
+// after unlocking. RX keeps exact counts and its locked list walk. The caller must
+// exclusively own pDeque throughout; its size delta is the actual refill count.
 bool buffer_pool::get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owner, size_t count,
                                           uint32_t lkey)
 {
-    std::lock_guard<decltype(m_lock)> lock(m_lock);
+    // Acquire the lock explicitly for Coverity. Constructor acquisition causes
+    // a false warning about uninitialized unique_lock state at unlock().
+    std::unique_lock<decltype(m_lock)> lock(m_lock, std::defer_lock);
+    lock.lock();
 
     mem_buf_desc_t *head;
+
+    if (m_batch_size) {
+        const size_t remainder = count % m_batch_size;
+        const size_t extra = remainder ? m_batch_size - remainder : 0U;
+        // TX callers account for fetched buffers with uint32_t counters.
+        // Check count before subtraction, including requests that need no rounding.
+        if (count > UINT32_MAX || extra > UINT32_MAX - static_cast<uint32_t>(count)) {
+            m_p_bpool_stat->n_buffer_pool_no_bufs++;
+            return false;
+        }
+        count += extra;
+    }
 
     __log_info_funcall("requested %lu, present %lu, created %lu", count, m_n_buffers,
                        m_n_buffers_created);
 
+    // Test the rounded count: the short remainder stays in the global pool.
+    // Expansion, when needed, still runs under m_lock.
     if (unlikely(m_n_buffers < count) && !m_b_degraded) {
         bool result = expand(std::max<size_t>(m_compensation_level, count));
         m_b_degraded = !result;
@@ -247,13 +317,35 @@ bool buffer_pool::get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owne
         return false;
     }
 
-    // pop buffers from the list
+    if (m_batch_size && count) {
+        // The index gives both endpoints without traversing descriptors. Detach the
+        // newest full batches and reconnect the retained prefix to the remainder.
+        const size_t remaining_batches = m_batches.size() - count / m_batch_size;
+        head = m_batches[remaining_batches].head;
+        m_batches.back().tail->p_next_desc = nullptr;
+        m_batches.resize(remaining_batches); // Retain capacity for subsequent returns.
+        if (m_batches.empty()) {
+            m_p_head = m_remainder.head;
+        } else {
+            m_batches.back().tail->p_next_desc = m_remainder.head;
+        }
+    } else {
+        head = m_p_head;
+    }
+    // Account for the refill before releasing the global lock.
     m_n_buffers -= count;
     m_p_bpool_stat->n_buffer_pool_size -= count;
-    while (count-- > 0) {
-        // Remove from list
-        head = m_p_head;
-        m_p_head = m_p_head->p_next_desc;
+    if (m_batch_size) {
+        lock.unlock();
+    }
+
+    // TX buffers are detached as complete batches; their initialization needs
+    // only the caller's cache lock. RX retains the existing locked list walk.
+    for (size_t i = 0; i < count; ++i) {
+        mem_buf_desc_t *next = head->p_next_desc;
+        if (!m_batch_size) {
+            m_p_head = next;
+        }
         head->p_next_desc = nullptr;
 
         // Init
@@ -262,6 +354,7 @@ bool buffer_pool::get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owne
 
         // Push to queue
         pDeque.push_back(head);
+        head = next;
     }
 
     return true;
@@ -456,6 +549,121 @@ void buffer_pool::put_buffers_thread_safe(descq_t *buffers, size_t count)
 {
     std::lock_guard<decltype(m_lock)> lock(m_lock);
     put_buffers(buffers, count);
+}
+
+// 'buffers' must contain only clean, unreferenced buffers, such as those in a ring's
+// free TX/ZC cache. References and callbacks have already been handled, flags are
+// cleared, and each entry has p_next_desc == nullptr. The caller exclusively owns
+// 'buffers' throughout. Prepare full batches and an indexed remainder in one pass
+// outside m_lock. Under m_lock, insert O(K) batch metadata and merge remainders in O(1).
+// The normal path performs no cleanup; allocation failure falls back to generic
+// locked insertion, whose cleanup is a no-op for these already-clean descriptors.
+void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count,
+                                                return_workspace &workspace)
+{
+    assert(m_batch_size);
+    const size_t amount = std::min(count, buffers->size());
+    if (!amount) {
+        return;
+    }
+
+    auto &batches = workspace.batches;
+    auto &remainder = workspace.remainder;
+    try {
+        // Grow the workspace if needed before removing buffers or taking m_lock.
+        batches.resize(amount / m_batch_size);
+        remainder.resize(amount % m_batch_size);
+    } catch (const std::bad_alloc &) {
+        // Preserve ownership/accounting even if temporary metadata allocation
+        // fails. The generic return maintains the same index, one buffer at a time.
+        put_buffers_thread_safe(buffers, amount);
+        return;
+    }
+
+    const size_t full_count = amount - remainder.size();
+    mem_buf_desc_t *tail = nullptr;
+
+    // Build one chain of full batches followed by the incoming remainder, recording
+    // boundaries as we go. The caller protects the cache; pop resets buffer_node.
+    for (size_t i = 0; i < amount; ++i) {
+        mem_buf_desc_t *buff = buffers->get_and_pop_back();
+        assert(buff->p_next_desc == nullptr);
+        assert(buff->lwip_pbuf.ref == 0);
+        assert(buff->lwip_pbuf.flags == 0);
+        assert(buff->lwip_pbuf.desc.attr == PBUF_DESC_NONE);
+        assert(buff->m_flags == 0);
+        assert(buff->lwip_pbuf.type != PBUF_ZEROCOPY || this == g_buffer_pool_zc ||
+               g_buffer_pool_zc == nullptr);
+
+        if (tail) {
+            tail->p_next_desc = buff;
+        }
+        tail = buff;
+        if (i < full_count) {
+            buffer_batch &batch = batches[i / m_batch_size];
+            if (i % m_batch_size == 0) {
+                batch.head = buff;
+            }
+            batch.tail = buff;
+        } else {
+            // Needed to split two merged remainders in O(1) under m_lock.
+            remainder[i - full_count] = buff;
+        }
+    }
+
+    std::lock_guard<decltype(m_lock)> lock(m_lock);
+    __log_info_funcall("returning %zu cached buffers, present %zu, created %zu", amount,
+                       m_n_buffers, m_n_buffers_created);
+    assert(m_batches.capacity() >= (m_n_buffers + amount) / m_batch_size);
+    if (!batches.empty()) {
+        // Insert the incoming full batches between the old full-batch prefix and
+        // the old remainder, keeping the vector in the same order as the list.
+        if (m_batches.empty()) {
+            m_p_head = batches.front().head;
+        } else {
+            m_batches.back().tail->p_next_desc = batches.front().head;
+        }
+        batches.back().tail->p_next_desc = m_remainder.head;
+        m_batches.insert(m_batches.end(), batches.begin(), batches.end());
+    }
+
+    if (!remainder.empty()) {
+        // Append the incoming short suffix to the old one using their endpoints.
+        // The old count is still available because m_n_buffers has not changed yet.
+        const size_t old_remainder_count = m_n_buffers % m_batch_size;
+        if (m_remainder.tail) {
+            m_remainder.tail->p_next_desc = remainder.front();
+        } else {
+            if (m_batches.empty()) {
+                m_p_head = remainder.front();
+            } else {
+                m_batches.back().tail->p_next_desc = remainder.front();
+            }
+            m_remainder.head = remainder.front();
+        }
+        m_remainder.tail = remainder.back();
+
+        if (old_remainder_count + remainder.size() >= m_batch_size) {
+            // Each remainder is shorter than B, so their sum forms at most one
+            // full batch. Its last buffer is incoming[B - old_count - 1]; the
+            // recorded pointers locate the split without walking either remainder.
+            buffer_batch batch;
+            batch.head = m_remainder.head;
+            batch.tail = remainder[m_batch_size - old_remainder_count - 1];
+            m_batches.push_back(batch);
+            m_remainder.head = batch.tail->p_next_desc;
+            if (!m_remainder.head) {
+                m_remainder.tail = nullptr;
+            }
+        }
+    }
+    m_n_buffers += amount;
+    m_p_bpool_stat->n_buffer_pool_size += amount;
+    assert(m_batches.size() == m_n_buffers / m_batch_size);
+
+    if (unlikely(m_n_buffers > m_n_buffers_created)) {
+        buffersPanic();
+    }
 }
 
 void buffer_pool::put_buffers_after_deref_thread_safe(descq_t *pDeque)

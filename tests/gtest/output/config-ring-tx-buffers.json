@@ -1,0 +1,15 @@
+{
+  "monitor": {
+    "log": {
+      "level": 3
+    }
+  },
+  "performance": {
+    "rings": {
+      "tx": {
+        "ring_tx_bufs_compensate": 512,
+        "ring_tx_bufs_reuse_factor": 7
+      }
+    }
+  }
+}
