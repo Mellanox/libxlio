@@ -628,6 +628,9 @@ void net_device_table_mgr::accumulate_closed_ring_stats(const ring_stats_t &stat
     std::lock_guard<decltype(m_closed_rings_stats_lock)> lock(m_closed_rings_stats_lock);
     m_closed_rings_stats.total_rx_packets += stats.n_rx_pkt_count;
     m_closed_rings_stats.total_rx_bytes += stats.n_rx_byte_count;
+    m_closed_rings_stats.total_transparent_admissions += stats.n_rx_transparent_admissions;
+    m_closed_rings_stats.total_transparent_software_misses +=
+        stats.n_rx_transparent_software_misses;
     m_closed_rings_stats.total_tx_packets += stats.n_tx_pkt_count;
     m_closed_rings_stats.total_tx_bytes += stats.n_tx_byte_count;
     m_closed_rings_stats.total_tx_retransmits += stats.n_tx_retransmits;

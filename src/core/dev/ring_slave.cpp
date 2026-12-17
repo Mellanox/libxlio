@@ -1207,6 +1207,8 @@ void ring_slave::accumulate_ring_stats(aggregated_ring_stats &agg) const
     // coverity[missing_lock:FALSE]
     agg.total_rx_packets += m_p_ring_stat->n_rx_pkt_count;
     agg.total_rx_bytes += m_p_ring_stat->n_rx_byte_count;
+    agg.total_transparent_admissions += m_p_ring_stat->n_rx_transparent_admissions;
+    agg.total_transparent_software_misses += m_p_ring_stat->n_rx_transparent_software_misses;
     agg.total_tx_packets += m_p_ring_stat->n_tx_pkt_count;
     agg.total_tx_bytes += m_p_ring_stat->n_tx_byte_count;
     agg.total_tx_retransmits += m_p_ring_stat->n_tx_retransmits;
