@@ -326,7 +326,9 @@ struct expressions {
                 return;
             }
             const auto *nul = static_cast<const uint8_t *>(memchr(lo.m_p, 0, lo.m_n));
-            if (!nul || std::any_of(nul, lo.m_p + lo.m_n, [](uint8_t b) { return b != 0; })) {
+            // The policy compiler uses an empty name to match all ingress interfaces.
+            if (!nul || nul == lo.m_p ||
+                std::any_of(nul, lo.m_p + lo.m_n, [](uint8_t b) { return b != 0; })) {
                 m_r.m_unknown = true;
                 return;
             }
@@ -417,14 +419,33 @@ struct expressions {
             store(a.num(NFTA_PAYLOAD_DREG), {from, len, UINT32_MAX, {}});
         } else if (name == "bitwise") {
             reg v = m_regs[slot(a.num(NFTA_BITWISE_SREG))];
+            const uint32_t dreg = a.num(NFTA_BITWISE_DREG);
+            const uint32_t len = a.num(NFTA_BITWISE_LEN);
+            // Older Linux headers omit NFTA_BITWISE_OP and NFTA_BITWISE_DATA. Use their
+            // netlink IDs so these builds can also read replies from newer kernels.
+            constexpr unsigned bitwise_op = 6;
+            constexpr unsigned bitwise_data = 7;
+            constexpr uint32_t mask_xor = 0;
+            constexpr uint32_t left_shift = 1;
+            constexpr uint32_t right_shift = 2;
+            const uint32_t op = a.has(bitwise_op) ? a.num(bitwise_op) : mask_xor;
+            if (op != mask_xor) {
+                // Left and right shifts carry a 32-bit shift count instead of a mask and XOR.
+                if (op == left_shift || op == right_shift) {
+                    require(a.data(bitwise_data).m_n == sizeof(uint32_t),
+                            "invalid nftables shift count size");
+                }
+                m_r.m_unknown = true;
+                return;
+            }
             auto mask = a.data(NFTA_BITWISE_MASK), x = a.data(NFTA_BITWISE_XOR);
             if ((v.m_from != kind::src && v.m_from != kind::dst) || x.m_n != v.m_len ||
-                mask.m_n != v.m_len || a.num(NFTA_BITWISE_LEN) != v.m_len || value(x)) {
+                mask.m_n != v.m_len || len != v.m_len || value(x)) {
                 m_r.m_unknown = true;
                 return;
             }
             v.m_mask &= value(mask) << ((4U - v.m_len) * 8U);
-            store(a.num(NFTA_BITWISE_DREG), v);
+            store(dreg, v);
         } else if (name == "cmp" || name == "range") {
             const bool ranged = name == "range";
             const auto op = a.num(ranged ? int(NFTA_RANGE_OP) : int(NFTA_CMP_OP));

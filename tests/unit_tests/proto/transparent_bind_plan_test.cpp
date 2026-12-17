@@ -492,6 +492,13 @@ public:
                       joined({str(NFTA_CHAIN_TABLE, "mangle"), str(NFTA_CHAIN_NAME, "worker"),
                               m_tied_hooks ? hook : wire {}}),
                       true);
+            add_reply(NFT_MSG_NEWCHAIN,
+                      joined({str(NFTA_CHAIN_TABLE, "mangle"), str(NFTA_CHAIN_NAME, "input"),
+                              attr(NFTA_CHAIN_HOOK,
+                                   joined({num(NFTA_HOOK_HOOKNUM, NF_INET_LOCAL_IN),
+                                           num(NFTA_HOOK_PRIORITY, 0)})),
+                              num(NFTA_CHAIN_POLICY, NF_ACCEPT)}),
+                      true);
             break;
         }
         case NFT_MSG_GETRULE:
@@ -543,6 +550,65 @@ public:
                            : wire {}}));
     }
 };
+
+TEST(transparent_bind_plan_discovery, empty_ingress_name_leaves_both_comparisons_to_the_kernel)
+{
+    for (bool inverse : {false, true}) {
+        SCOPED_TRACE(inverse);
+        nft_fixture kernel;
+        // For inequality, the redirect applies to the packets that miss the ACCEPT rule.
+        // Both cases exercise the path that the decoder used to treat as all interfaces.
+        kernel.add(
+            "prerouting",
+            joined(
+                {expression("meta",
+                            {num(NFTA_META_KEY, NFT_META_IIFNAME), num(NFTA_META_DREG, NFT_REG_1)}),
+                 cmp(wire(IFNAMSIZ, 0), inverse), inverse ? verdict(NF_ACCEPT) : tproxy(8080)}));
+        if (inverse) {
+            kernel.add("prerouting", tproxy(8080));
+        }
+        const transparent_bind_plan plan = discover_transparent_bind_plan(kernel);
+        EXPECT_EQ(0, plan.m_scan_error);
+        EXPECT_EQ(transparent_bind_plan_status::unsupported, plan.m_status);
+        EXPECT_EQ(0U, plan.entry_count());
+    }
+}
+
+TEST(transparent_bind_plan_discovery, input_shifts_do_not_block_prerouting_redirects)
+{
+    // Older kernel headers do not define NFTA_BITWISE_OP or NFTA_BITWISE_DATA.
+    constexpr uint16_t bitwise_op = 6;
+    constexpr uint16_t bitwise_data = 7;
+    constexpr uint32_t left_shift = 1;
+    constexpr uint32_t right_shift = 2;
+    const uint32_t count = 8;
+    for (uint32_t op : {left_shift, right_shift}) {
+        SCOPED_TRACE(op);
+        nft_fixture kernel;
+        kernel.add("prerouting", joined({dport(80), tproxy(8080)}));
+        kernel.add(
+            "input",
+            joined({expression("payload",
+                               {num(NFTA_PAYLOAD_BASE, NFT_PAYLOAD_NETWORK_HEADER),
+                                num(NFTA_PAYLOAD_DREG, NFT_REG_1), num(NFTA_PAYLOAD_OFFSET, 12),
+                                num(NFTA_PAYLOAD_LEN, 4)}),
+                    expression(
+                        "bitwise",
+                        {num(NFTA_BITWISE_SREG, NFT_REG_1), num(NFTA_BITWISE_DREG, NFT_REG_1),
+                         num(NFTA_BITWISE_LEN, 4), num(bitwise_op, op),
+                         attr(bitwise_data, attr(NFTA_DATA_VALUE, raw(&count, sizeof(count))))}),
+                    cmp(wire(4, 0))}));
+        const transparent_bind_plan plan = discover_transparent_bind_plan(kernel);
+        EXPECT_EQ(0, plan.m_scan_error) << plan.m_diagnostic;
+        EXPECT_EQ(transparent_bind_plan_status::complete, plan.m_status);
+        EXPECT_EQ(1U, plan.entry_count());
+        EXPECT_TRUE(any_entry(plan,
+                              [](const transparent_bind_plan_listener &listener,
+                                 const transparent_bind_plan_entry &entry) {
+                                  return listener.m_target_port == 8080 && entry.m_wire_port == 80;
+                              }));
+    }
+}
 
 TEST(transparent_bind_plan_discovery, nft_short_ipv4_payload_compares_cover_the_full_address_prefix)
 {
