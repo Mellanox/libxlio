@@ -17,9 +17,6 @@ kubernetes:
       nodeSelector: 'kubernetes.io/arch=amd64'
       jnlpImage: 'nbu-harbor.gtm.nvidia.com/toolbox/c3po-jnlp:latest'
 
-credentials:
-  - {credentialsId: 'blackduck_api_token', type: 'string', variable: 'BLACKDUCK_API_TOKEN'}
-
 env:
   MAIL_FROM: jenkins@nvidia.com
 
@@ -43,17 +40,6 @@ runs_on_dockers:
       tag: '20260112',
       runAsUser: '6213',
       runAsGroup: '101'
-    }
-  - {
-     file: '.ci/dockerfiles/Dockerfile.rhel8.6',
-     arch: 'x86_64',
-     name: 'xlio_static.bduck',
-     uri: '$arch/$name',
-     tag: '20251214',
-     build_args: '--no-cache --target bduck',
-     category: 'tool',
-     limits: '{memory: 8Gi, cpu: 6000m}',
-     requests: '{memory: 8Gi, cpu: 6000m}'
     }
   - {name: 'secret-scan', url: '${registry_host}/swx-storage/tools/secret_scan:devops-stable', arch: 'x86_64', tag: 'devops-stable', category: 'tool', limits: '{memory: 3Gi, cpu: 2000m}', requests: '{memory: 3Gi, cpu: 2000m}'}
 
@@ -88,11 +74,24 @@ steps:
     enable: ${do_blackduck}
     parallel: false
     containerSelector:
-      - "{name: 'xlio_static.bduck', category:'tool'}"
+      - "{name: 'rhel8.6'}"
+    shell: action
+    module: groovy
+    timeout: 120
     run: |
-        .ci/blackduck_source.sh
-    archiveArtifacts: 'logs/'
-    credentialsId: 'blackduck_api_token'
+      def scan = build job: '/Security/BLACKDUCK-SCAN-SOURCE',
+        parameters: [
+          string(name: 'DATA_TOSCAN', value: 'git@github.com:Mellanox/libxlio.git'),
+          string(name: 'PROJECT_NAME', value: 'libxlio'),
+          string(name: 'PROJECT_BRANCH', value: env.release_tag),
+        ],
+        propagate: false
+      echo "BlackDuck scan of libxlio ${env.release_tag}: ${scan.result} ${scan.absoluteUrl}"
+      if (scan.result == 'UNSTABLE') {
+        unstable("BlackDuck scan finished UNSTABLE: ${scan.absoluteUrl}")
+      } else if (scan.result != 'SUCCESS') {
+        error("BlackDuck scan finished with ${scan.result}: ${scan.absoluteUrl}")
+      }
 
 # Runs before any matrix cell: a secret scan finding fails the release before anything is built or published.
 pipeline_start:
