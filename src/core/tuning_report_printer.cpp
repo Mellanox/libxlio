@@ -61,7 +61,7 @@ static bool values_differ(const std::experimental::any &a, const std::experiment
 static std::string format_size_accurate(int64_t size);
 
 static void write_runtime_stats(FILE *f, const struct aggregated_socket_stats &agg,
-                                double duration_sec);
+                                const aggregated_ring_stats &ring_agg, double duration_sec);
 static void write_socket_summary(FILE *f, const struct aggregated_socket_stats &agg);
 static void write_performance_indicators(FILE *f, const struct aggregated_socket_stats &agg);
 
@@ -290,7 +290,7 @@ bool tuning_report_has_errors()
     return false;
 }
 
-static void write_transparent_bind_plan(FILE *f)
+static void write_transparent_bind_plan(FILE *f, const aggregated_ring_stats &ring_agg)
 {
     if (!safe_mce_sys().m_tcp_transparent_enable) {
         fprintf(f, "\ntransparent_bind_plan_source: disabled\n");
@@ -339,7 +339,7 @@ static void write_transparent_bind_plan(FILE *f)
             "transparent_bind_plan_software_misses: %" PRIu64 "\n"
             "transparent_bind_plan_install_failures: %" PRIu64 "\n",
             c.m_transparent_rules_installed.load(), c.m_transparent_registrations.load(),
-            c.m_transparent_admissions.load(), c.m_transparent_software_misses.load(),
+            ring_agg.total_transparent_admissions, ring_agg.total_transparent_software_misses,
             c.m_transparent_install_failures.load());
 }
 
@@ -390,9 +390,14 @@ int generate_tuning_report(const char *file_path)
         write_system_context(f);
         write_active_profile(f);
         write_effective_config(f);
-        write_transparent_bind_plan(f);
+        // Both sections use the same totals for live and closed rings.
+        aggregated_ring_stats ring_agg;
+        if (g_p_net_device_table_mgr) {
+            ring_agg = g_p_net_device_table_mgr->get_aggregated_ring_stats();
+        }
+        write_transparent_bind_plan(f, ring_agg);
         aggregated_socket_stats agg = aggregate_socket_stats();
-        write_runtime_stats(f, agg, duration_sec);
+        write_runtime_stats(f, agg, ring_agg, duration_sec);
         write_socket_summary(f, agg);
         write_performance_indicators(f, agg);
     } catch (const std::exception &e) {
@@ -793,17 +798,10 @@ static void write_ring_diagnostics(FILE *f, const aggregated_ring_stats &ring_ag
 #endif
 }
 
-static void write_runtime_stats(FILE *f, const aggregated_socket_stats &agg, double duration_sec)
+static void write_runtime_stats(FILE *f, const aggregated_socket_stats &agg,
+                                const aggregated_ring_stats &ring_agg, double duration_sec)
 {
     fprintf(f, "## Runtime Stats\n");
-
-    // Collect ring stats once — used for traffic, throughput, and diagnostics.
-    // get_aggregated_ring_stats() includes stats from destroyed rings
-    // (accumulated in ring_slave destructors via accumulate_closed_ring_stats).
-    aggregated_ring_stats ring_agg;
-    if (g_p_net_device_table_mgr) {
-        ring_agg = g_p_net_device_table_mgr->get_aggregated_ring_stats();
-    }
 
     if (agg.has_per_socket_traffic) {
         fprintf(f, "total_rx_packets: %" PRIu64 "\n", agg.total_rx_packets);

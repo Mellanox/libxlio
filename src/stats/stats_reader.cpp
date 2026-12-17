@@ -356,6 +356,14 @@ void update_delta_ring_stat(ring_stats_t *p_curr_ring_stats, ring_stats_t *p_pre
             (p_curr_ring_stats->n_rx_byte_count - p_prev_ring_stats->n_rx_byte_count) / delay;
         p_prev_ring_stats->n_rx_pkt_count =
             (p_curr_ring_stats->n_rx_pkt_count - p_prev_ring_stats->n_rx_pkt_count) / delay;
+        p_prev_ring_stats->n_rx_transparent_admissions =
+            (p_curr_ring_stats->n_rx_transparent_admissions -
+             p_prev_ring_stats->n_rx_transparent_admissions) /
+            delay;
+        p_prev_ring_stats->n_rx_transparent_software_misses =
+            (p_curr_ring_stats->n_rx_transparent_software_misses -
+             p_prev_ring_stats->n_rx_transparent_software_misses) /
+            delay;
         p_prev_ring_stats->n_tx_byte_count =
             (p_curr_ring_stats->n_tx_byte_count - p_prev_ring_stats->n_tx_byte_count) / delay;
         p_prev_ring_stats->n_tx_pkt_count =
@@ -511,6 +519,17 @@ void print_ring_stats(ring_instance_block_t *p_ring_inst_arr)
             printf(FORMAT_RING_PACKETS,
                    "Rx Offload:", p_ring_stats->n_rx_byte_count / BYTES_TRAFFIC_UNIT,
                    p_ring_stats->n_rx_pkt_count, post_fix);
+
+            if (p_ring_stats->n_rx_transparent_admissions) {
+                printf(FORMAT_STATS_64bit,
+                       "Transparent SYN admissions:", p_ring_stats->n_rx_transparent_admissions,
+                       post_fix);
+            }
+
+            if (p_ring_stats->n_rx_transparent_software_misses) {
+                printf(FORMAT_STATS_64bit, "Transparent software misses:",
+                       p_ring_stats->n_rx_transparent_software_misses, post_fix);
+            }
 
             if (p_ring_stats->n_tx_retransmits) {
                 printf(FORMAT_STATS_64bit, "Retransmissions:", p_ring_stats->n_tx_retransmits,
@@ -1898,6 +1917,8 @@ void zero_ring_stats(ring_stats_t *p_ring_stats)
 {
     p_ring_stats->n_rx_pkt_count = 0;
     p_ring_stats->n_rx_byte_count = 0;
+    p_ring_stats->n_rx_transparent_admissions = 0;
+    p_ring_stats->n_rx_transparent_software_misses = 0;
     p_ring_stats->n_tx_pkt_count = 0;
     p_ring_stats->n_tx_byte_count = 0;
     p_ring_stats->n_tx_retransmits = 0;

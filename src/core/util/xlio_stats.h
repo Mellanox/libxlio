@@ -381,12 +381,20 @@ typedef struct {
     uint64_t n_tx_dev_mem_oob;
     uint32_t n_tx_dev_mem_allocated;
     uint32_t n_rx_steering_rules;
+
+    // Count pending children that acquire an exact receive entry through a transparent rule.
+    // The handshake can still fail after the ring admits the SYN.
+    uint64_t n_rx_transparent_admissions;
+
+    // Count packets for which the ring checked transparent rules and found no match.
+    // A match at a later lookup key prevents this increment.
+    uint64_t n_rx_transparent_software_misses;
 } ring_stats_t;
 
 typedef struct {
     ring_stats_t ring_stats;
     bool b_enabled;
-    PADDING(31); // Pad to cache line boundary
+    PADDING(15); // Pad to cache line boundary
 } ring_instance_block_t;
 
 CACHELINE_BOUNDARY_SIZE_ASSERT(ring_instance_block_t);

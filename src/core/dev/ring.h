@@ -47,6 +47,13 @@ extern tcp_seg_pool *g_tcp_seg_pool;
 struct aggregated_ring_stats {
     uint64_t total_rx_packets = 0;
     uint64_t total_rx_bytes = 0;
+    // Count transparent SYN admissions across live and closed rings. A handshake can
+    // still fail after the ring admits the SYN.
+    uint64_t total_transparent_admissions = 0;
+
+    // Count transparent lookups that found no matching registration on the receive ring.
+    uint64_t total_transparent_software_misses = 0;
+
     uint64_t total_tx_packets = 0;
     uint64_t total_tx_bytes = 0;
     uint64_t total_tx_retransmits = 0;

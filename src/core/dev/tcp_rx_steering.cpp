@@ -325,8 +325,7 @@ bool ring_slave::dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready)
         return false;
     }
     if (additional_lookup) {
-        g_tuning_report_counters.m_transparent_software_misses.fetch_add(1,
-                                                                         std::memory_order_relaxed);
+        ++m_p_ring_stat->n_rx_transparent_software_misses;
     }
     return false;
 }
@@ -375,7 +374,7 @@ bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
         return false;
     }
     if (admission.m_additional) {
-        g_tuning_report_counters.m_transparent_admissions.fetch_add(1, std::memory_order_relaxed);
+        ++m_p_ring_stat->n_rx_transparent_admissions;
     }
     return true;
 }
