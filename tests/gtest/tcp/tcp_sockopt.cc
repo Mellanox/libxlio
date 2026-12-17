@@ -752,6 +752,40 @@ struct reusable_cleanable_test_socket {
     operator int() const { return m_fd; }
 };
 
+/*
+ * @test tcp_sockopt.syncnt_rejects_null_short_and_out_of_range
+ * @brief TCP_SYNCNT setsockopt rejects a null optval with EFAULT and a short
+ *    optlen or a value outside the Linux range 1..127 with EINVAL. A valid
+ *    value is accepted and read back by getsockopt.
+ */
+TEST_F(tcp_sockopt, syncnt_rejects_null_short_and_out_of_range)
+{
+    auto fd = reusable_cleanable_test_socket(m_family, SOCK_STREAM, 0);
+    ASSERT_GE(fd, 0);
+
+    errno = 0;
+    EXPECT_EQ(-1, setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, nullptr, sizeof(int)));
+    EXPECT_TRUE(errno == EFAULT || errno == EINVAL) << "errno for a null optval: " << errno;
+
+    int val = 3;
+    errno = 0;
+    EXPECT_EQ(-1, setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &val, sizeof(val) - 1));
+    EXPECT_EQ(EINVAL, errno);
+
+    for (int bad : {0, 128, -1}) {
+        errno = 0;
+        EXPECT_EQ(-1, setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &bad, sizeof(bad)))
+            << "value " << bad << " was accepted";
+        EXPECT_EQ(EINVAL, errno);
+    }
+
+    EXPECT_EQ(0, setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &val, sizeof(val)));
+    int got = 0;
+    socklen_t len = sizeof(got);
+    EXPECT_EQ(0, getsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &got, &len));
+    EXPECT_EQ(val, got);
+}
+
 struct ipc {
     enum FifoDirection : size_t { ReadSide, WriteSide };
     int m_pipe[2];
