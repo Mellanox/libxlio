@@ -62,6 +62,12 @@ int app_conf::proc_nginx()
 
     DO_GLOBAL_CTORS();
 
+    const int worker_id = g_p_app->get_worker_id();
+    if (worker_id < 0) {
+        app_logwarn("The process has no worker id, its listen sockets are not offloaded");
+        return 0;
+    }
+
     /* This place processes a configuration including listen sockets are UDP sockets
      * in common way.
      * For UDP case order of fd processing is important so one or multipile fds
@@ -76,10 +82,9 @@ int app_conf::proc_nginx()
             continue;
         }
         g_p_app->workers.record_listen_fd(fd, gettid());
-        rc = init_worker(g_p_app->get_worker_id(), fd);
+        rc = init_worker(worker_id, fd);
         if (rc != 0) {
-            app_logerr("Failed to initialize worker %d, (errno=%d %m)", g_p_app->get_worker_id(),
-                       errno);
+            app_logerr("Failed to initialize worker %d, (errno=%d %m)", worker_id, errno);
             break;
         }
     }

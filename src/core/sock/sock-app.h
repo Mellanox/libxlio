@@ -183,7 +183,6 @@ struct app_conf {
     app_type_t type;
     int workers_num;
     int workers_pow2;
-    bool add_second_4t_rule;
     app_worker_registry workers;
     void *context;
 
@@ -193,7 +192,6 @@ struct app_conf {
         type = APP_NONE;
         workers_num = 0;
         workers_pow2 = 0;
-        add_second_4t_rule = false;
         m_original_listen_count = INT_MAX;
         context = nullptr;
 

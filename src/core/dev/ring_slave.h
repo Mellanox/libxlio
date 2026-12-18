@@ -216,6 +216,10 @@ struct counter_and_ibv_flows {
     // Handle of the NIC rule shared by these references. The ring destroys the rule using this
     // handle after the last listener or child releases its reference.
     rfs_rule *rfs_rule_holder = nullptr;
+
+    // Second NIC rule of a flow-based filter group, see rfs::m_rfs_rule_secondary. A managed
+    // listener match never sets it.
+    rfs_rule *rfs_rule_secondary_holder = nullptr;
 };
 
 // Each entry holds the hardware rule shared by attachments to one destination on this ring.
