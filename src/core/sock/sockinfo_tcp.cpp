@@ -474,6 +474,8 @@ void sockinfo_tcp::listen_entity_context()
         return;
     }
     if (!attach_as_uc_receiver(ROLE_TCP_SERVER)) {
+        // Release the references of the failed attach. A later attach must create the rules.
+        shutdown_rx();
         parent_listen_context->increment_error_counter();
         si_tcp_logerr(
             "Unable to attach uc receiver for listen socket rss_child in entity context.");
@@ -3912,6 +3914,18 @@ int sockinfo_tcp::listen(int backlog)
     return rc;
 }
 
+void sockinfo_tcp::remove_listen_rules()
+{
+    if (should_use_threads_mode()) {
+        // The RSS children own the receive rules. Close them on their workers and
+        // discard this attempt's child list before the application can retry listen().
+        g_p_fd_collection->handle_listen_socket_close_worker_threads_mode(this);
+        destroy_listen_context();
+    } else {
+        shutdown_rx();
+    }
+}
+
 int sockinfo_tcp::install_listen_rules(int orig_backlog)
 {
     bool success = false;
@@ -3928,7 +3942,7 @@ int sockinfo_tcp::install_listen_rules(int orig_backlog)
         return -1;
     }
     if (!success) {
-        shutdown_rx();
+        remove_listen_rules();
         setPassthrough();
         return SYSCALL(listen, m_fd, orig_backlog);
     }
@@ -3937,14 +3951,7 @@ int sockinfo_tcp::install_listen_rules(int orig_backlog)
     // sockets
     if (SYSCALL(listen, m_fd, orig_backlog)) {
         const int listen_errno = errno;
-        if (should_use_threads_mode()) {
-            // The RSS children own the receive rules. Close them on their workers and
-            // discard this attempt's child list before the application can retry listen().
-            g_p_fd_collection->handle_listen_socket_close_worker_threads_mode(this);
-            destroy_listen_context();
-        } else {
-            shutdown_rx();
-        }
+        remove_listen_rules();
         m_sock_state = TCP_SOCK_LISTEN_READY;
         si_tcp_logdbg("orig_listen failed");
         errno = listen_errno;
