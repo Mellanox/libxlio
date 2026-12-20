@@ -75,7 +75,8 @@ void prefix(const std::string &cidr, in_addr_t &network, uint8_t &length)
             "Invalid IPv4 prefix length");
     length = static_cast<uint8_t>(std::stoi(bits));
     require(length <= 32, "Invalid IPv4 prefix length");
-    network = address(cidr.substr(0, slash)) & htonl(length ? UINT32_MAX << (32 - length) : 0);
+    // Keep the host bits so that validate() can reject an invalid subnet.
+    network = address(cidr.substr(0, slash));
 }
 
 void read_manual(transparent_bind_plan &plan, const char *path)
@@ -297,10 +298,15 @@ void transparent_bind_plan::validate() const
                 throw std::invalid_argument(entry.m_origin + ": invalid interface '" +
                                             entry.m_ifname + "'");
             }
-            if (!valid_network(entry.m_src_network, entry.m_src_prefix) ||
-                !valid_network(entry.m_dst_network, entry.m_dst_prefix)) {
-                throw std::invalid_argument(entry.m_origin +
-                                            ": invalid IPv4 subnet or prefix length");
+            if (!valid_network(entry.m_src_network, entry.m_src_prefix)) {
+                throw std::invalid_argument(entry.m_origin + ".source: invalid subnet " +
+                                            ipv4_text(entry.m_src_network) + "/" +
+                                            std::to_string(entry.m_src_prefix));
+            }
+            if (!valid_network(entry.m_dst_network, entry.m_dst_prefix)) {
+                throw std::invalid_argument(entry.m_origin + ".destination: invalid subnet " +
+                                            ipv4_text(entry.m_dst_network) + "/" +
+                                            std::to_string(entry.m_dst_prefix));
             }
             const uint16_t port =
                 listener.m_target_port ? listener.m_target_port : entry.m_wire_port;

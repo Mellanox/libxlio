@@ -42,7 +42,7 @@ public:
 };
 
 const std::string entry =
-    R"({"interface":"sf-in","wire_port":443,"source":"10.1.2.3/24","destination":"10.2.0.0/16"})";
+    R"({"interface":"sf-in","wire_port":443,"source":"10.1.2.0/24","destination":"10.2.0.0/16"})";
 std::string listener(const std::string &ip, unsigned port, const std::string &entries)
 {
     return R"({"bind_address":")" + ip + R"(","listen_port":)" + std::to_string(port) +
@@ -278,6 +278,27 @@ TEST(transparent_bind_plan_cache_test, manual_plan_reads_once_and_matches_listen
     EXPECT_EQ(0, wild.m_src_prefix);
     EXPECT_EQ(32, wild.m_dst_prefix);
 }
+TEST(transparent_bind_plan_cache_test, manual_reader_rejects_host_bits_in_source_and_destination)
+{
+    manual_file file;
+    for (const char *cidr : {"1.2.3.4/24", "192.0.2.129/25", "0.0.0.1/0"}) {
+        for (const std::string &original :
+             {std::string("10.1.2.0/24"), std::string("10.2.0.0/16")}) {
+            std::string rule = entry;
+            rule.replace(rule.find(original), original.size(), cidr);
+            SCOPED_TRACE(rule);
+            file.write(document(listener("0.0.0.0", 15001, rule)));
+            try {
+                transparent_bind_plan_cache cache(true, file.m_path);
+                ADD_FAILURE() << "Accepted a subnet with host bits set";
+            } catch (const std::invalid_argument &err) {
+                EXPECT_NE(std::string::npos, std::string(err.what()).find("invalid subnet"))
+                    << err.what();
+            }
+        }
+    }
+}
+
 TEST(transparent_bind_plan_cache_test,
      invalid_manual_files_fail_initialization_and_unreadable_files_skip_discovery)
 {
@@ -305,7 +326,7 @@ TEST(transparent_bind_plan_cache_test,
                                         bad("sf-in", "sf*"),
                                         bad("sf-in", "a/b"),
                                         bad("sf-in", "\\u0000"),
-                                        bad("10.1.2.3", "bad"),
+                                        bad("10.1.2.0", "bad"),
                                         bad("443", "443,\"extra\":1"),
                                         document(one + "," + listener("192.0.2.1", 1999, entry)),
                                         std::string(2U * 1024U * 1024U + 1U, ' ')};
@@ -314,7 +335,7 @@ TEST(transparent_bind_plan_cache_test,
     invalid.push_back(wrong_version);
     auto conflict = listener("192.0.2.1", 1999, entry);
     conflict.replace(conflict.find("sf-in"), 5, "*");
-    conflict.replace(conflict.find("10.1.2.3"), 8, "10.4.5.6");
+    conflict.replace(conflict.find("10.1.2.0"), 8, "10.4.5.0");
     invalid.push_back(document(one + "," + conflict));
     unsigned scans = 0;
     auto scan = [&] {
