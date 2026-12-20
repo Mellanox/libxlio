@@ -3501,7 +3501,7 @@ and lock contention.
 
 ### `performance.rings.tx.ring_elements_count`
 
-> **Type:** integer (min: 0)
+> **Type:** integer (min: 2)
 >
 > **Maps to:** `XLIO_TX_WRE`
 
