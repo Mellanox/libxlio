@@ -7,7 +7,7 @@
   "performance": {
     "rings": {
       "tx": {
-        "ring_elements_count": 0,
+        "ring_elements_count": 2,
         "completion_batch_size": 64
       },
       "rx": {
