@@ -17,9 +17,15 @@ The published plan groups wire entries by listener address and port. Each entry 
 | `network.protocols.tcp.transparent.enable` | `XLIO_TCP_TRANSPARENT_ENABLE` (0 or 1) | `true` |
 | `network.transparent.bind_plan_file` | `XLIO_TRANSPARENT_BIND_PLAN_FILE` | Empty string |
 
+Use `0` to disable transparent TCP and `1` to enable it in the legacy environment variable. XLIO reads this variable as an integer. Both `true` and `false` convert to zero and disable the feature. Use the JSON booleans `true` and `false` in the structured configuration.
+
 The transparent bind plan file setting applies to the whole process. The TCP enable setting controls whether transparent TCP listeners use that plan.
 
-With the default empty path, the first eligible transparent IPv4 TCP `listen()` obtains a snapshot of the nftables and legacy IPv4 mangle tables. This happens before the call returns, including in Envoy when a worker installs the hardware rules later. Concurrent eligible calls wait. All later calls use the same result. If the scan cannot read the tables, the eligible call returns `-1` with the saved error in `errno`. For example, a permission error returns `EACCES` or `EPERM`. An ordinary listener can still listen. Changes to the tables take effect the next time the application starts. An application using only ordinary listeners performs zero scans.
+With the default empty path, the first eligible transparent IPv4 TCP `listen()` obtains a snapshot of the nftables and legacy IPv4 mangle tables. This happens before the call returns, including in Envoy when a worker installs the hardware rules later. Concurrent eligible calls wait. All later calls use the same result. If automatic discovery cannot read the tables or runs out of memory, each eligible `listen()` returns `-1` and sets `errno` to the saved error. For example, a permission error sets `errno` to `EACCES` or `EPERM`. Ordinary listeners can still listen.
+
+If the scan completes but the plan fails validation, XLIO keeps ordinary local delivery. Unsupported firewall rules do not cause a discovery error. XLIO can still use entries from independent, supported rules. See below for manual file errors.
+
+Changes to the tables take effect the next time the application starts. An application using only ordinary listeners performs zero scans.
 
 Before querying nftables, discovery checks for the loaded `nf_tables` module or a built-in backend. For legacy IPv4 mangle, discovery first reads `/proc/thread-self/net/ip_tables_names` in the calling thread’s network namespace. If the file is readable, discovery queries the table only when the list contains the exact name `mangle`.
 
@@ -90,9 +96,7 @@ This example is the complete contents of `/etc/xlio/transparent-bind-plan.json`.
 
 Every field shown is required. The reader rejects unknown fields, validates the entire file, and masks address bits beyond a CIDR’s prefix. The file size limit is 2 MiB and the total entry limit is 4096. Both the manual reader and the automatic scanner submit their completed plan to the same validator. A wildcard bind address and a specific bind address cannot share a listen port in the plan. This check includes manual listeners with an empty entry list. Wildcard and named interfaces overlap when checking ownership. On an overlapping interface, two different bind endpoints cannot claim the same fixed wire port, or both claim `"any"`, even when they use disjoint client ranges. Fixed-port and all-port entries may coexist. The fixed-port registration takes precedence for its wire port.
 
-The process uses a single immutable copy of the file until exit. If XLIO cannot open or read the configured file, it logs a warning and continues with ordinary local delivery. Malformed JSON, invalid field values, or a manual plan that fails validation cause XLIO to log the path and reason and exit during initialization. For conflicting owners the diagnostic identifies both locations. Correct the file and restart the application. Selecting a manual file always skips automatic discovery.
-
-If the automatic scanner completes but the resulting plan fails validation, XLIO logs the reason and keeps only ordinary local delivery. When a firewall region is unsupported, independently proven entries remain available. A table read failure is reported to the eligible `listen()` caller as described above.
+The process uses a single immutable copy of the file until exit. If XLIO cannot open or read the configured file, it logs a warning and continues with ordinary local delivery. Malformed JSON, invalid field values, or a manual plan that fails validation cause XLIO to log the path and reason and exit during initialization. For conflicting owners the diagnostic identifies both locations. Correct the file and restart the application. If XLIO cannot initialize the plan cache, for example because it runs out of memory, it logs the error and exits during initialization. Selecting a manual file always skips automatic discovery.
 
 To replay a completed scan, copy the JSON object following `transparent_bind_plan_json: ` from the tuning report into a file. Configure that file as the manual transparent bind plan and restart the application. The same entries select the same listener endpoints and wire traffic. If the scanner omitted unsupported firewall regions, the exported plan contains only the entries it could prove. Rule origins, status and diagnostics stay in the report. A failed scan has no JSON export.
 
