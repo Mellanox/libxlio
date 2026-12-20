@@ -7,15 +7,23 @@
 #include "rfs_tcp_conn_gro.h"
 #include "tcp_rx_log.h"
 #include "core/sock/sockinfo_tcp.h"
+#include <mutex>
+
+bool rfs_tcp_conn_gro::s_is_gro_enabled = false;
 
 rfs_tcp_conn_gro::rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match,
                                    const tcp_syn_admission &admission, sockinfo_tcp *child)
     : rfs_uc_tcp_gro(&flow, admission.m_ring, nullptr, FLOW_TAG_MASK)
-    , m_owner(child)
     , m_pending_listener(admission.m_listener)
     , m_shared_match(&match)
     , m_registration_id(admission.m_registration)
 {
+    static std::once_flag gro_once;
+    std::call_once(gro_once, [] { s_is_gro_enabled = safe_mce_sys().gro_streams_max != 0; });
+
+    if (!add_sink(child)) {
+        throw std::bad_alloc();
+    }
     if (admission.m_additional) {
         vlog_printf(VLOG_DEBUG,
                     "capture-syn client=%s original=%s registration=%lu ifindex=%d "
@@ -40,8 +48,8 @@ void rfs_tcp_conn_gro::log_exact(const char *action) const
 
 void rfs_tcp_conn_gro::retire()
 {
-    if (m_owner->get_rfs_ptr() == this) {
-        m_owner->set_rfs_ptr(nullptr);
+    if (get_owner()->get_rfs_ptr() == this) {
+        get_owner()->set_rfs_ptr(nullptr);
     }
     release_gro();
     release_dispatch();
@@ -69,9 +77,6 @@ bool rfs_tcp_conn_gro::promote()
     if (!m_pending_listener) {
         return true;
     }
-    if (!add_sink(m_owner)) {
-        return false;
-    }
     if (!safe_mce_sys().tcp_3t_rules) {
         bool created;
         try {
@@ -81,7 +86,6 @@ bool rfs_tcp_conn_gro::promote()
             created = m_rfs_flow != nullptr;
         }
         if (!created) {
-            del_sink(m_owner);
             return false;
         }
         m_p_ring->release_listener_match(*m_shared_match);
@@ -89,9 +93,9 @@ bool rfs_tcp_conn_gro::promote()
         log_exact("install");
     }
     m_pending_listener = nullptr;
-    m_owner->set_rfs_ptr(this);
+    get_owner()->set_rfs_ptr(this);
     vlog_printf(VLOG_DEBUG, "tcp-promote registration=%lu fd=%d steering=%s\n", m_registration_id,
-                m_owner->get_fd(), m_shared_match ? "3t" : "5t");
+                get_owner()->get_fd(), m_shared_match ? "3t" : "5t");
     return true;
 }
 
@@ -111,13 +115,13 @@ bool rfs_tcp_conn_gro::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
     retain_dispatch();
     bool keep;
     if (!m_pending_listener) {
-        keep = safe_mce_sys().gro_streams_max ? rfs_uc_tcp_gro::rx_dispatch_packet(packet, ready)
-                                              : rfs_uc::rx_dispatch_packet(packet, ready);
+        keep = s_is_gro_enabled ? rfs_uc_tcp_gro::rx_dispatch_packet(packet, ready)
+                                : rfs_uc::rx_dispatch_packet(packet, ready);
     } else {
         packet->reset_ref_count();
         keep = m_pending_listener->rx_input_cb(packet, ready);
     }
-    // A terminal handshake error can retire this RFS inside the callback.
+    // The application can detach the child during the receive callback.
     release_dispatch();
     return keep;
 }

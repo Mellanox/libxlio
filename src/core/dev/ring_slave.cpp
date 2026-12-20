@@ -541,7 +541,7 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
         auto it = map.find(key);
         if (it != map.end()) {
             if (auto *child = dynamic_cast<rfs_tcp_conn_gro *>(it->second)) {
-                if (child->m_owner != sink) {
+                if (child->get_owner() != sink) {
                     return false;
                 }
                 map.erase(it);

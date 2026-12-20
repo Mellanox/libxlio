@@ -99,8 +99,8 @@ protected:
     // ring's counted map. A promoted 5T child keeps its exact handle here.
     rfs_rule *m_rfs_flow = nullptr;
 
-    // Array of registered sockets for normal RFS dispatch. Promotion adds the managed child
-    // as a sink. During the handshake the child RFS sends packets to the admitting listener.
+    // Array of registered sockets for normal RFS dispatch. A managed TCP flow stores its child in
+    // the first slot at construction. It sends packets to the listener until promotion.
     sockinfo **m_sinks_list;
     uint32_t m_n_sinks_list_entries; // Number of actual sinks in the array (we shrink the array if
                                      // a sink is removed)

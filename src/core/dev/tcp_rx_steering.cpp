@@ -386,5 +386,5 @@ bool ring_slave::promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child)
     auto it = map.find(flow_spec_4t_key_ipv4(flow.get_dst_ip(), flow.get_src_ip(),
                                              flow.get_dst_port(), flow.get_src_port()));
     auto *r = it != map.end() ? dynamic_cast<rfs_tcp_conn_gro *>(it->second) : nullptr;
-    return r && r->m_owner == child && r->promote();
+    return r && r->get_owner() == child && r->promote();
 }
