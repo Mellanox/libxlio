@@ -44,6 +44,10 @@ void init_transparent_bind_plan()
         vlog_printf(VLOG_ERROR, "Invalid transparent bind plan %s: %s\n",
                     config.m_transparent_bind_plan_file, err.what());
         std::exit(EXIT_FAILURE);
+    } catch (const std::exception &err) {
+        vlog_printf(VLOG_ERROR, "Cannot initialize the transparent bind plan cache: %s\n",
+                    err.what());
+        std::exit(EXIT_FAILURE);
     }
 }
 
