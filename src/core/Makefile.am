@@ -182,6 +182,7 @@ libxlio_la_SOURCES := \
 	util/wakeup.cpp \
 	util/wakeup_pipe.cpp \
 	util/blocking_wait_sock.cpp \
+	util/xlio_signal.cpp \
 	util/match.cpp \
 	util/utils.cpp \
 	util/instrumentation.cpp \
@@ -372,6 +373,7 @@ libxlio_la_SOURCES := \
 	util/xlio_list.h \
 	util/xlio_stats.h \
 	util/xlio_exception.h \
+	util/xlio_signal.h \
 	util/vtypes.h \
 	util/wakeup.h \
 	util/wakeup_pipe.h \
