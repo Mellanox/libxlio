@@ -793,7 +793,7 @@
                                 "ring_elements_count": {
                                     "type": "integer",
                                     "default": 32768,
-                                    "minimum": 0,
+                                    "minimum": 2,
                                     "title": "TX Send Queue depth (WREs per ring)",
                                     "description": "Maps to XLIO_TX_WRE environment variable.\n**Send Queue depth:** maximum packet descriptors (Work Request\nElements) per transmit ring. Determines how many packets\ncan be in-flight (posted to the NIC, not yet completed).\n\n**Behavior:** When the Send Queue fills before completions\nfree space, behavior depends on the protocol:\n\n- *UDP:* Packet is dropped.\n- *TCP:* Packet is not sent and retry happens on either send() call,\n  incoming TCP segment or RTO. Without subsequent send() calls,\n  recovery can take RTT or RTO time in corner cases.\n\n**Tradeoffs:**\n\n- *Low (256):* Less memory, faster queue drain, more\n  predictable latency. But higher risk of Send Queue full\n  when sends outpace completions.\n- *High (32768, default):* Absorbs send spikes, more\n  packets in flight, higher sustained throughput. But more\n  memory and longer completion processing cycles.\n\n**Sizing:** For throughput workloads the default (32768) is\nsufficient. For latency-sensitive workloads (trading,\nreal-time), start with 256 (LATENCY and ULTRA_LATENCY\nprofiles) and increase only if \"TX Dropped Send Reqs:\" in\nxlio_stats -v 3 (full view) is non-zero.\n\nAutomatically capped to the NIC's maximum Queue Pair work\nrequests, and raised to at least\n`completion_batch_size` × 2."
                                 },

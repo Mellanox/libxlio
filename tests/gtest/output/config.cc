@@ -708,8 +708,8 @@ TEST_F(output, config_ring_elements_count_warning)
         "config-ring-elements-warning.json",
         {
             // clang-format off
-            // TX: ring_elements_count=0 auto-corrected to completion_batch_size * 2 (128)
-            "Config key performance.rings.tx.ring_elements_count changed from 0 to 128: "
+            // TX: ring_elements_count=2 auto-corrected to completion_batch_size * 2 (128)
+            "Config key performance.rings.tx.ring_elements_count changed from 2 to 128: "
             "reason=Auto-corrected; performance.rings.tx.ring_elements_count must be at least "
             "performance.rings.tx.completion_batch_size * 2",
             // RX: ring_elements_count=0 auto-corrected to post_batch_size * 2 (2)
@@ -718,4 +718,34 @@ TEST_F(output, config_ring_elements_count_warning)
             "performance.rings.rx.post_batch_size * 2"
             // clang-format on
         });
+}
+
+/**
+ * @test output.config_tx_ring_elements_count_below_minimum
+ * @brief
+ *    Tests that XLIO refuses a TX ring_elements_count below the schema minimum
+ *
+ * @details
+ *    The TX ring_elements_count must be at least completion_batch_size * 2, and the smallest
+ *    completion_batch_size is 1, so 0 and 1 can never be used. So XLIO must refuse values
+ *    smaller than 2.
+ */
+TEST_F(output, config_tx_ring_elements_count_below_minimum)
+{
+    for (const char *value : {"0", "1"}) {
+        SCOPED_TRACE(std::string("ring_elements_count=") + value);
+
+        std::string full_filename =
+            m_prefix + "/config-tx-ring-elements-below-minimum-" + value + ".json";
+        std::string cmd = "sh -c \"XLIO_USE_NEW_CONFIG=1 XLIO_CONFIG_FILE=" + full_filename +
+            " ls\" > " + m_output_file + " 2>&1";
+
+        int rc = system(cmd.c_str());
+        std::string text = read_file(m_output_file);
+
+        ASSERT_NE(0, rc) << text;
+        ASSERT_NE(std::string::npos,
+                  text.find(std::string("Value ") + value + " is less than minimum 2"))
+            << text;
+    }
 }
