@@ -107,7 +107,8 @@ protected:
     uint32_t m_n_sinks_list_max_length;
 
     // Tag to program in the NIC rule. A direct socket tag allows the ring to bypass tuple
-    // lookup. Managed listener and child rules use software lookup for their packets.
+    // lookup. Shared listener rules use software lookup. A registered child can use
+    // its socket tag only after promotion installs a private 5-tuple rule.
     uint32_t m_flow_tag_id;
 
     // Lower numbers win when hardware rules overlap. TLS uses priority 0 and exact TCP

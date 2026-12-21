@@ -150,10 +150,7 @@ bool steering_handler<KEY4T, KEY2T, HDR>::attach_flow(flow_tuple &flow_spec_5t, 
         return false;
     }
 
-    uint32_t flow_tag_id = sink->get_flow_tag_val(); // spec will not be attached to rule
-    if (!m_ring.m_flow_tag_enabled) {
-        flow_tag_id = 0;
-    }
+    uint32_t flow_tag_id = m_ring.get_flow_tag(sink->get_flow_tag_val());
     ring_logdbg("flow: %s, with sink (%p), flow tag id %d "
                 "m_flow_tag_enabled: %d",
                 flow_spec_5t.to_str().c_str(), sink, flow_tag_id, m_ring.m_flow_tag_enabled);
