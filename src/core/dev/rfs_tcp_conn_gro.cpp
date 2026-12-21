@@ -13,7 +13,12 @@ bool rfs_tcp_conn_gro::s_is_gro_enabled = false;
 
 rfs_tcp_conn_gro::rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match,
                                    const tcp_syn_admission &admission, sockinfo_tcp *child)
-    : rfs_uc_tcp_gro(&flow, admission.m_ring, nullptr, FLOW_TAG_MASK)
+    // Let the RFS constructor apply the same worker restrictions as for a flow-based
+    // child. Only promote() can install this tag. The pending child uses the listener rule.
+    : rfs_uc_tcp_gro(&flow, admission.m_ring, nullptr,
+                     safe_mce_sys().tcp_3t_rules
+                         ? FLOW_TAG_MASK
+                         : admission.m_ring->get_flow_tag(child->get_flow_tag_val()))
     , m_pending_listener(admission.m_listener)
     , m_shared_match(&match)
     , m_registration_id(admission.m_registration)
@@ -92,6 +97,8 @@ bool rfs_tcp_conn_gro::promote()
         m_shared_match = nullptr;
         log_exact("install");
     }
+    // The receive lock prevents dispatch until the rule and the socket pointer are ready.
+    // A failed installation leaves the pending child attached to the listener.
     m_pending_listener = nullptr;
     get_owner()->set_rfs_ptr(this);
     vlog_printf(VLOG_DEBUG, "tcp-promote registration=%lu fd=%d steering=%s\n", m_registration_id,

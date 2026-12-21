@@ -299,6 +299,12 @@ public:
     virtual void inc_tx_retransmissions_stats(ring_user_id_t id) override;
     bool rx_process_buffer(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
 
+    // Return the socket tag only if this ring can receive tagged packets.
+    inline uint32_t get_flow_tag(uint32_t socket_tag) const
+    {
+        return m_flow_tag_enabled ? socket_tag : 0U;
+    }
+
     // Install local rules for each receive address and additional rules on the selected devices.
     // Append successful attachments so the socket can remove them. Return false on failure
     // and clear local_ok if installation failed for a local bind.
