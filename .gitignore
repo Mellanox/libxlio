@@ -86,3 +86,6 @@ install/
 
 # Test results
 *gtest-results/
+
+# Pull request text fetched for the secret scan. Generated in CI, not source.
+secret_scan_context/
