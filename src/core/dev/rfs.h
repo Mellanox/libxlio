@@ -127,8 +127,9 @@ protected:
     // sets the IPv4 prefix masks, the source-port partition mask and the fixed or all-port mask.
     dpcp::match_params m_match_mask;
 
-    // Optional second NIC handle for the legacy worker steering path. A managed listener
-    // gives each partition a separate counted entry and keeps both handles in the ring map.
+    // Optional second NIC handle for the legacy worker steering path: a non-power-of-2 number
+    // of XLIO threads or Nginx/Envoy workers. A managed listener gives each partition a
+    // separate counted entry and keeps both handles in the ring map.
     rfs_rule *m_rfs_rule_secondary = nullptr;
 
     bool create_flow(); // Attach flow to all queues

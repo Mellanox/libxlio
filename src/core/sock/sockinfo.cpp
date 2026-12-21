@@ -868,46 +868,6 @@ bool sockinfo::attach_receiver(flow_tuple_with_local_if &flow_key)
         return false;
     }
 
-#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
-    if (g_p_app->type != APP_NONE && g_p_app->get_worker_id() >= 0) {
-        // Per-worker UDP steering applies to Nginx only: the UDP reuse-port map exists in Nginx
-        // builds and is populated by the Nginx socket flow; Envoy UDP listeners are not steered
-        // per worker.
-        bool nginx_udp_reuse_port_steering = false;
-#if defined(DEFINED_NGINX)
-        nginx_udp_reuse_port_steering = g_p_app->type == APP_NGINX &&
-            g_map_udp_resue_port.count(((uint32_t)flow_key.get_family() << 16) |
-                                       ntohs(flow_key.get_dst_port())) != 0;
-#endif
-        if (flow_key.get_protocol() != PROTO_UDP || nginx_udp_reuse_port_steering) {
-            if ((g_p_app->workers_num != g_p_app->workers_pow2) && flow_key.is_3_tuple()) {
-                if (g_p_app->get_worker_id() < (g_p_app->workers_pow2 % g_p_app->workers_num)) {
-                    g_p_app->add_second_4t_rule = true;
-                    flow_tuple_with_local_if new_key(
-                        flow_key.get_dst_ip(), flow_key.get_dst_port(), ip_address::any_addr(), 1,
-                        flow_key.get_protocol(), flow_key.get_family(), flow_key.get_local_if());
-                    p_nd_resources =
-                        create_nd_resources(ip_addr(new_key.get_local_if(), new_key.get_family()));
-                    if (!p_nd_resources ||
-                        !p_nd_resources->p_ring->attach_flow(new_key, this, false)) {
-                        lock_rx_q();
-                        si_logerr("Failed to %s for %s",
-                                  p_nd_resources ? "attach flow" : "create ND resources",
-                                  new_key.to_str().c_str());
-                        g_p_app->add_second_4t_rule = false;
-                        return false;
-                    }
-                    m_rx_flow_map[new_key] = p_nd_resources->p_ring;
-                    si_logdbg("Added second rule %s for index %d to ring %p",
-                              new_key.to_str().c_str(), g_p_app->get_worker_id(),
-                              p_nd_resources->p_ring);
-                }
-            }
-            g_p_app->add_second_4t_rule = false;
-        }
-    }
-#endif
-
     lock_rx_q();
     BULLSEYE_EXCLUDE_BLOCK_END
 
