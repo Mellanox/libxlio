@@ -142,6 +142,7 @@ libxlio_la_SOURCES := \
 	\
 	proto/transparent_bind_plan.cpp \
 	proto/transparent_bind_plan_cache.cpp \
+	proto/transparent_bind_plan_runtime.cpp \
 	proto/transparent_bind_plan_cache.h \
 	proto/transparent_bind_plan.h \
 	proto/ip_frag.cpp \
