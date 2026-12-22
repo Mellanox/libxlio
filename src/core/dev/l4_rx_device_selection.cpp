@@ -3,7 +3,8 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#include "dev/l4_rx_steering.h"
+#include "dev/l4_rx_device_selection.h"
+#include "core/util/sock_addr.h"
 #include "dev/net_device_table_mgr.h"
 #include "proto/transparent_bind_plan.h"
 #include "core/tuning_report_printer.h"

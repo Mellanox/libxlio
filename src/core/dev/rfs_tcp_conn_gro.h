@@ -8,7 +8,7 @@
 #define XLIO_RFS_TCP_CONN_GRO_H
 
 #include "dev/rfs_uc_tcp_gro.h"
-#include "dev/tcp_rx_steering.h"
+#include "dev/tcp_syn_admission.h"
 
 // Deliver packets for a connection admitted by a listener registration. The base
 // class processes established packets when the ring enables GRO.
