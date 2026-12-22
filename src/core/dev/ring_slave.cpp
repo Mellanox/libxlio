@@ -97,11 +97,11 @@ ring_slave::~ring_slave()
         xlio_stats_instance_remove_ring_block(m_p_ring_stat.get());
     }
 
-    /* Release TX buffer poll */
-    g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, m_tx_pool.size(),
-                                                    m_return_workspace);
-    g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, m_zc_pool.size(),
-                                                    m_return_workspace);
+    // Return complete batches first. The exact-count calls drain the last partial batches.
+    g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, m_tx_pool.size());
+    g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, m_zc_pool.size());
+    g_buffer_pool_tx->put_buffers_thread_safe(&m_tx_pool, m_tx_pool.size());
+    g_buffer_pool_zc->put_buffers_thread_safe(&m_zc_pool, m_zc_pool.size());
 }
 
 void ring_slave::print_val()

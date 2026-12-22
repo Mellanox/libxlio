@@ -96,12 +96,6 @@ protected:
     // Copy the global free-list pointers in list order. Report a cycle if one exists.
     std::vector<mem_buf_desc_t *> free_list();
 
-    // Get the number of batch records the index can store without reallocation.
-    size_t index_capacity() const;
-
-    // Get the batch-index storage address to detect reallocation across operations.
-    const void *index_storage() const;
-
     // Report whether an allocation failure disabled further pool expansion.
     bool degraded() const;
 
@@ -110,9 +104,6 @@ protected:
 
     // Model a ring cache with the same queue type that production rings use.
     descq_t cache;
-
-    // Reuse return metadata across operations on the fixture caches.
-    buffer_pool::return_workspace workspace;
 
     // Keep borrowed descriptors outside the pool to control its free count.
     descq_t held;
@@ -158,6 +149,7 @@ void buffer_pool_test::SetUp()
     m_rx_wr = config.rx_num_wr;
     m_stride_compensation = config.strq_strides_compensation_level;
     config.tx_bufs_batch_tcp = 1;
+    config.ring_tx_bufs_compensate = 7;
     config.rx_num_wr = 8;
     config.strq_strides_compensation_level = 8;
     m_saved_pools = {{g_buffer_pool_rx_ptr, g_buffer_pool_rx_stride, g_buffer_pool_rx_rwqe,
@@ -264,17 +256,39 @@ std::vector<mem_buf_desc_t *> buffer_pool_test::free_list()
 {
     std::vector<mem_buf_desc_t *> result;
     std::unordered_set<mem_buf_desc_t *> seen;
-    for (auto *buffer = pool->m_p_head; buffer; buffer = buffer->p_next_desc) {
-        if (!seen.insert(buffer).second) {
-            ADD_FAILURE() << "Cycle in the free list";
-            break;
+    auto append_chain = [&](mem_buf_desc_t *head) {
+        size_t length = 0;
+        for (auto *buffer = head; buffer; buffer = buffer->p_next_desc) {
+            if (!seen.insert(buffer).second) {
+                ADD_FAILURE() << "Repeated descriptor in pool";
+                break;
+            }
+            if (pool->m_batch_size && buffer != head) {
+                EXPECT_EQ(nullptr, buffer->p_prev_desc);
+            }
+            result.push_back(buffer);
+            ++length;
         }
-        result.push_back(buffer);
+        return length;
+    };
+    if (pool->m_batch_size) {
+        for (auto *head = pool->m_p_head; head; head = head->p_prev_desc) {
+            const size_t length = append_chain(head);
+            EXPECT_EQ(pool->m_batch_size, length);
+            if (!length) {
+                break;
+            }
+        }
+        EXPECT_EQ(pool->m_n_buffers % pool->m_batch_size, append_chain(pool->m_partial_head));
+        EXPECT_EQ(0U, pool->m_n_buffers_created % pool->m_batch_size);
+    } else {
+        append_chain(pool->m_p_head);
+        EXPECT_EQ(nullptr, pool->m_partial_head);
     }
     return result;
 }
 
-// Check the complete free list against the index and the ownership ledger.
+// Check the complete free list against the ownership ledger.
 // GTest subclasses call this helper through the fixture's friendship.
 void buffer_pool_test::check_invariant()
 {
@@ -307,57 +321,14 @@ void buffer_pool_test::check_invariant()
     m_known.insert(seen.begin(), seen.end());
     EXPECT_EQ(pool->m_n_buffers_created, m_known.size());
     EXPECT_EQ(m_known, seen);
-
-    const size_t batch = pool->m_batch_size;
-    if (!batch) {
-        EXPECT_TRUE(pool->m_batches.empty());
-        EXPECT_EQ(nullptr, pool->m_remainder.head);
-        EXPECT_EQ(nullptr, pool->m_remainder.tail);
-        return;
-    }
-    ASSERT_EQ(available.size() / batch, pool->m_batches.size());
-    EXPECT_GE(pool->m_batches.capacity(), pool->m_n_buffers_created / batch);
-    for (size_t i = 0; i < pool->m_batches.size(); ++i) {
-        EXPECT_EQ(available[i * batch], pool->m_batches[i].head);
-        EXPECT_EQ(available[(i + 1U) * batch - 1U], pool->m_batches[i].tail);
-    }
-    if (available.size() % batch) {
-        EXPECT_EQ(available[available.size() / batch * batch], pool->m_remainder.head);
-        EXPECT_EQ(available.back(), pool->m_remainder.tail);
-        EXPECT_EQ(nullptr, pool->m_remainder.tail->p_next_desc);
-    } else {
-        EXPECT_EQ(nullptr, pool->m_remainder.head);
-        EXPECT_EQ(nullptr, pool->m_remainder.tail);
-    }
 }
 
-// Transfer all descriptors to held through public APIs. Complete a short global
-// remainder with borrowed buffers, then fetch that full batch too.
+// Fetch all complete batches when the pool owns every descriptor.
 void buffer_pool_test::drain_to_held()
 {
-    const size_t batch = pool->m_batch_size;
-    ASSERT_GT(batch, 0U);
-    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
-    const size_t full = pool->get_free_count() / batch * batch;
-    ASSERT_TRUE(pool->get_buffers_thread_safe(held, nullptr, full, 0));
-    if (pool->get_free_count()) {
-        const size_t needed = batch - pool->get_free_count();
-        ASSERT_GE(held.size(), needed);
-        pool->put_clean_buffers_thread_safe(&held, needed, workspace);
-        ASSERT_TRUE(pool->get_buffers_thread_safe(held, nullptr, batch, 0));
-    }
+    ASSERT_TRUE(pool->get_buffers_thread_safe(held, nullptr, pool->get_free_count(), 0));
     ASSERT_EQ(0U, pool->get_free_count());
     check_invariant();
-}
-
-size_t buffer_pool_test::index_capacity() const
-{
-    return pool->m_batches.capacity();
-}
-
-const void *buffer_pool_test::index_storage() const
-{
-    return pool->m_batches.data();
 }
 
 bool buffer_pool_test::degraded() const
@@ -384,8 +355,8 @@ TEST_F(buffer_pool_test, zero_copy_pool_starts_empty_and_expands_on_fetch)
     }
     check_invariant();
 
-    // Return the clean cache and check the global list and batch index again.
-    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
+    // Return the clean cache and check the global batch links again.
+    pool->put_clean_buffers_thread_safe(&cache, cache.size());
     check_invariant();
 }
 
@@ -408,6 +379,7 @@ TEST_F(buffer_pool_test, tx_fetch_rounds_requests_to_complete_batches)
             // and lkey. Payload descriptors must retain their allocated memory.
             for (auto *buffer : entries(cache)) {
                 EXPECT_EQ(nullptr, buffer->p_next_desc);
+                EXPECT_EQ(nullptr, buffer->p_prev_desc);
                 EXPECT_EQ(nullptr, buffer->p_desc_owner);
                 EXPECT_EQ(123U, buffer->lkey);
                 EXPECT_EQ(PBUF_RAM, buffer->lwip_pbuf.type);
@@ -417,7 +389,7 @@ TEST_F(buffer_pool_test, tx_fetch_rounds_requests_to_complete_batches)
             check_invariant();
 
             // Restore all buffers before the next request size.
-            pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
+            pool->put_clean_buffers_thread_safe(&cache, cache.size());
             check_invariant();
         }
     }
@@ -466,10 +438,9 @@ TEST_F(buffer_pool_test, tx_fetch_rejects_counts_that_exceed_ring_accounting)
     }
 }
 
-TEST_F(buffer_pool_test, rx_fetch_uses_exact_counts_and_no_batch_index)
+TEST_F(buffer_pool_test, rx_fetch_uses_exact_counts)
 {
     // Check exact RX counts across the configured TX batch boundary of seven.
-    // The invariant check also requires an empty RX batch index.
     create_pool(BUFFER_POOL_RX);
     for (size_t count : {0U, 1U, 6U, 7U, 8U, 21U}) {
         ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, count, 321));
@@ -534,115 +505,61 @@ TEST_F(buffer_pool_test, clean_return_limits_the_count_to_the_cache_size)
         for (size_t count : {size_t {0}, size_t {1}, batch - 1U, batch, batch + 1U, batch * 4U}) {
             ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, batch * 3U, 0));
             const size_t before = pool->get_free_count();
-            const size_t returned = std::min(count, cache.size());
+            const size_t returned = std::min(count, cache.size()) / batch * batch;
 
             // Check that the return removes at most the available cache entries.
-            pool->put_clean_buffers_thread_safe(&cache, count, workspace);
+            pool->put_clean_buffers_thread_safe(&cache, count);
             EXPECT_EQ(before + returned, pool->get_free_count());
             EXPECT_EQ(batch * 3U - returned, cache.size());
             check_invariant();
 
             // Return any remaining entries before starting the next case.
-            pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
+            pool->put_clean_buffers_thread_safe(&cache, cache.size());
         }
     }
 }
 
-TEST_F(buffer_pool_test, remainder_merges_preserve_list_order_and_batch_boundaries)
+TEST_F(buffer_pool_test, individual_returns_form_a_fetchable_batch)
 {
-    // Exhaust all remainder sizes for small batches. For the default batch size,
-    // use values whose sums fall below, at, and above a complete batch.
-    for (size_t batch : {1U, 7U, MCE_DEFAULT_RING_TX_BUFS_COMPENSATE}) {
-        create_pool(BUFFER_POOL_TX, 128, batch);
-        std::vector<size_t> remainders;
-        if (batch <= 7U) {
-            for (size_t i = 0; i < batch; ++i) {
-                remainders.push_back(i);
-            }
-        } else {
-            remainders = {0, 1, batch / 2U, batch - 1U};
-        }
+    create_pool();
+    drain_to_held();
 
-        // Test each remainder pair with and without existing full batches.
-        // Also vary whether the return includes a full batch.
-        for (size_t prefix : {0U, 1U}) {
-            for (size_t incoming_batches : {0U, 1U}) {
-                for (size_t old_count : remainders) {
-                    for (size_t new_count : remainders) {
-                        SCOPED_TRACE(::testing::Message()
-                                     << batch << ',' << prefix << ',' << incoming_batches << ','
-                                     << old_count << ',' << new_count);
+    // Six individual returns cannot satisfy a fetch of one seven-buffer batch.
+    pool->put_buffers_thread_safe(&held, 6);
+    control().fail_data = true;
+    EXPECT_FALSE(pool->get_buffers_thread_safe(cache, nullptr, 1, 0));
+    EXPECT_TRUE(cache.empty());
+    EXPECT_EQ(6U, pool->get_free_count());
+    check_invariant();
 
-                        // Empty the pool, then construct its initial prefix and remainder.
-                        drain_to_held();
-                        pool->put_clean_buffers_thread_safe(&held, prefix * batch + old_count,
-                                                            workspace);
-                        const auto before = free_list();
+    // A full cache return can be fetched without disturbing the six individuals.
+    pool->put_clean_buffers_thread_safe(&held, 8);
+    ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 1, 0));
+    EXPECT_EQ(6U, pool->get_free_count());
 
-                        // Prepare a separate cache with the full batches and short remainder
-                        // that this case will return.
-                        const size_t incoming = incoming_batches * batch + new_count;
-                        ASSERT_GE(held.size(), incoming);
-                        for (size_t i = 0; i < incoming; ++i) {
-                            cache.push_back(held.get_and_pop_front());
-                        }
-
-                        // Cache returns pop from the back. The expected global order is:
-                        // old batches, returned batches, old remainder, returned remainder.
-                        auto returned = entries(cache);
-                        std::reverse(returned.begin(), returned.end());
-                        std::vector<mem_buf_desc_t *> expected(before.begin(),
-                                                               before.begin() + prefix * batch);
-                        expected.insert(expected.end(), returned.begin(),
-                                        returned.begin() + incoming_batches * batch);
-                        expected.insert(expected.end(), before.begin() + prefix * batch,
-                                        before.end());
-                        expected.insert(expected.end(), returned.begin() + incoming_batches * batch,
-                                        returned.end());
-
-                        // Compare the complete pointer sequence and all indexed boundaries.
-                        pool->put_clean_buffers_thread_safe(&cache, incoming, workspace);
-                        EXPECT_EQ(expected, free_list());
-                        check_invariant();
-                    }
-                }
-            }
-        }
-    }
+    // The seventh individual makes another complete batch available.
+    pool->put_buffers_thread_safe(&held, 1);
+    ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 1, 0));
+    EXPECT_EQ(14U, cache.size());
+    EXPECT_EQ(0U, pool->get_free_count());
+    check_invariant();
 }
 
-TEST_F(buffer_pool_test, fetch_removes_the_last_full_batches_and_keeps_the_remainder)
+TEST_F(buffer_pool_test, fetch_detaches_the_first_batches_and_clean_return_prepends_them)
 {
-    // A request for eight buffers requires two seven-buffer batches.
-    // Capture the list before fetch to identify the exact batches it must remove.
     create_pool();
     const auto before = free_list();
-    const size_t full_count = before.size() / 7U * 7U;
     ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 8, 77));
-    const std::vector<mem_buf_desc_t *> expected(before.begin() + full_count - 14U,
-                                                 before.begin() + full_count);
-    EXPECT_EQ(expected, entries(cache));
+    EXPECT_EQ(std::vector<mem_buf_desc_t *>(before.begin(), before.begin() + 14), entries(cache));
+    EXPECT_EQ(std::vector<mem_buf_desc_t *>(before.begin() + 14, before.end()), free_list());
 
-    // Check that the earlier batches and the short remainder stay in the pool.
-    auto retained = before;
-    retained.erase(retained.begin() + full_count - 14U, retained.begin() + full_count);
-    EXPECT_EQ(retained, free_list());
-    check_invariant();
-
-    // Return and fetch the same two batches. Cache removal reverses their order.
-    // The second fetch must also replace the lkey in every descriptor.
-    pool->put_clean_buffers_thread_safe(&cache, 14, workspace);
-    ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 14, 88));
-    auto returned_order = expected;
-    std::reverse(returned_order.begin(), returned_order.end());
-    EXPECT_EQ(returned_order, entries(cache));
-    for (auto *buffer : entries(cache)) {
-        EXPECT_EQ(88U, buffer->lkey);
-    }
+    // Return both batches and verify the link to the retained batches.
+    pool->put_clean_buffers_thread_safe(&cache, 14);
+    EXPECT_EQ(before, free_list());
     check_invariant();
 }
 
-TEST_F(buffer_pool_test, generic_queue_list_and_vector_returns_maintain_the_index)
+TEST_F(buffer_pool_test, generic_queue_list_and_vector_returns_maintain_the_batches)
 {
     // Borrow four batches and return three individual cache entries.
     // This creates a partial return before the other return methods run.
@@ -672,7 +589,7 @@ TEST_F(buffer_pool_test, generic_queue_list_and_vector_returns_maintain_the_inde
 
     // Return the remaining clean entries. Fetch four batches again to check
     // that all return methods leave the pool usable.
-    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
+    pool->put_clean_buffers_thread_safe(&cache, cache.size());
     ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 28, 0));
     check_invariant();
 }
@@ -718,7 +635,7 @@ TEST_F(buffer_pool_test, cleanup_calls_completion_once_before_clean_cache_return
     pool->put_buffers_thread_safe(&cache, cache.size());
     drain_to_held();
     ASSERT_EQ(1U, completions);
-    pool->put_clean_buffers_thread_safe(&held, held.size(), workspace);
+    pool->put_clean_buffers_thread_safe(&held, held.size());
     EXPECT_EQ(1U, completions);
     check_invariant();
 }
@@ -740,7 +657,7 @@ TEST_F(buffer_pool_test, generic_return_releases_attached_memory_once)
     // must receive no additional release calls.
     pool->put_buffers_thread_safe(&cache, cache.size());
     drain_to_held();
-    pool->put_clean_buffers_thread_safe(&held, held.size(), workspace);
+    pool->put_clean_buffers_thread_safe(&held, held.size());
     EXPECT_EQ(1U, attached_memory.releases);
     check_invariant();
 }
@@ -805,7 +722,96 @@ TEST_F(buffer_pool_test, reference_counted_returns_wait_for_both_references)
     check_invariant();
 }
 
-TEST_F(buffer_pool_test, index_capacity_covers_outstanding_buffers_after_expansion)
+TEST_F(buffer_pool_test, batch_larger_than_initial_growth_is_available_on_first_fetch)
+{
+    // The fixture requests 1024 copied TX buffers at construction. One batch
+    // exceeds that count. Construction must supply at least one complete batch.
+    constexpr size_t batch = 2049;
+    create_pool(BUFFER_POOL_TX, 128, batch);
+    const size_t created = pool->get_free_count();
+    ASSERT_GE(created, batch);
+    EXPECT_EQ(0U, created % batch);
+
+    // Borrow all initial buffers in one fetch. A second allocation would hide
+    // an initial pool that was rounded down to zero.
+    ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, created, 0));
+    EXPECT_EQ(created, cache.size());
+    EXPECT_EQ(0U, pool->get_stats()->n_buffer_pool_expands);
+    check_invariant();
+}
+
+TEST_F(buffer_pool_test, expansion_with_a_partial_batch_preserves_all_returned_buffers)
+{
+    constexpr size_t batch = 7;
+    for (size_t payload : {128U, 0U}) {
+        SCOPED_TRACE(payload);
+        create_pool(BUFFER_POOL_TX, payload, batch);
+
+        // Populate the zero-copy pool on demand. Then borrow every descriptor
+        // and give back one fewer than a complete batch.
+        ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, batch, 0));
+        pool->put_clean_buffers_thread_safe(&cache, batch);
+        drain_to_held();
+        pool->put_buffers_thread_safe(&held, batch - 1U);
+        const auto before = *pool->get_stats();
+
+        // A request for one buffer must expand the pool. The added descriptors
+        // must form whole batches even though the pool already owns six singles.
+        ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 1, 0));
+        const size_t added =
+            pool->get_stats()->n_buffer_pool_created - before.n_buffer_pool_created;
+        ASSERT_GE(added, batch);
+        EXPECT_EQ(0U, added % batch);
+        EXPECT_EQ(before.n_buffer_pool_expands + 1U, pool->get_stats()->n_buffer_pool_expands);
+        EXPECT_EQ(batch, cache.size());
+        EXPECT_EQ(added - 1U, pool->get_free_count());
+        check_invariant();
+
+        // One individual return now makes the whole free population fetchable.
+        pool->put_buffers_thread_safe(&held, 1);
+        ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, added, 0));
+        EXPECT_EQ(0U, pool->get_free_count());
+        EXPECT_EQ(before.n_buffer_pool_expands + 1U, pool->get_stats()->n_buffer_pool_expands);
+        check_invariant();
+    }
+}
+
+TEST_F(buffer_pool_test, teardown_combines_short_returns_from_two_ring_caches)
+{
+    constexpr size_t batch = 7;
+    create_pool(BUFFER_POOL_TX, 128, batch);
+    drain_to_held();
+
+    // Split seven borrowed descriptors between two ring caches. Neither
+    // cache can return a full batch through the normal return path.
+    descq_t second_cache;
+    for (size_t i = 0; i < batch; ++i) {
+        (i < 3U ? cache : second_cache).push_back(held.get_and_pop_front());
+    }
+    const auto first = entries(cache);
+    const auto second = entries(second_cache);
+    pool->put_clean_buffers_thread_safe(&cache, cache.size());
+    pool->put_clean_buffers_thread_safe(&second_cache, second_cache.size());
+    EXPECT_EQ(first, entries(cache));
+    EXPECT_EQ(second, entries(second_cache));
+    EXPECT_EQ(0U, pool->get_free_count());
+
+    // Drain each cache through the same exact-count API as ring destruction.
+    // The second drain completes a batch that a third ring can borrow.
+    pool->put_buffers_thread_safe(&cache, cache.size());
+    EXPECT_EQ(first.size(), pool->get_free_count());
+    pool->put_buffers_thread_safe(&second_cache, second_cache.size());
+    EXPECT_EQ(batch, pool->get_free_count());
+    ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, 1, 0));
+    auto fetched = entries(cache);
+    std::unordered_set<mem_buf_desc_t *> expected(first.begin(), first.end());
+    expected.insert(second.begin(), second.end());
+    EXPECT_EQ(expected, std::unordered_set<mem_buf_desc_t *>(fetched.begin(), fetched.end()));
+    EXPECT_EQ(0U, pool->get_free_count());
+    check_invariant();
+}
+
+TEST_F(buffer_pool_test, expansion_adds_complete_batches_while_original_buffers_are_borrowed)
 {
     // Keep all original buffers outside the pool and force a further expansion.
     create_pool();
@@ -815,23 +821,10 @@ TEST_F(buffer_pool_test, index_capacity_covers_outstanding_buffers_after_expansi
     EXPECT_GT(pool->get_stats()->n_buffer_pool_created, original_created);
     check_invariant();
 
-    // Return both the old and new buffers. The index must already have enough
-    // capacity for every descriptor, including those borrowed before expansion.
-    const size_t capacity = index_capacity();
-    const void *storage = index_storage();
-    pool->put_clean_buffers_thread_safe(&held, held.size(), workspace);
-    pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
+    // Return both populations and verify that every batch is complete.
+    pool->put_clean_buffers_thread_safe(&held, held.size());
+    pool->put_clean_buffers_thread_safe(&cache, cache.size());
     check_invariant();
-
-    // Vary fetch sizes across repeated transfers. Check that the index retains
-    // its capacity and storage address without another expansion.
-    for (size_t i = 0; i < 30; ++i) {
-        ASSERT_TRUE(pool->get_buffers_thread_safe(cache, nullptr, i * 7U + 1U, 0));
-        pool->put_clean_buffers_thread_safe(&cache, cache.size(), workspace);
-        EXPECT_EQ(capacity, index_capacity());
-        EXPECT_EQ(storage, index_storage());
-        check_invariant();
-    }
 }
 
 TEST_F(buffer_pool_test, data_allocation_failure_keeps_buffers_and_stops_expansion_retries)
@@ -918,15 +911,12 @@ TEST_F(buffer_pool_test, initial_expansion_failure_leaves_the_supplied_heaps_usa
 // Each thread keeps some buffers across calls and checks their contents later.
 TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
 {
-    // Preallocate enough buffers for all ten workers. Record the population and
-    // index storage to detect unexpected expansion or reallocation after the run.
+    // Preallocate enough buffers for all ten workers. Record the population to detect expansion.
     constexpr size_t workers = 10;
     const size_t batch = MCE_DEFAULT_RING_TX_BUFS_COMPENSATE;
     mce_sys_var::safe_instance_non_const().tx_bufs_batch_tcp = 16;
     create_pool(BUFFER_POOL_TX, 128, batch);
     const size_t created = pool->get_stats()->n_buffer_pool_created;
-    const size_t capacity = index_capacity();
-    const void *storage = index_storage();
 
     // Assign one atomic ownership marker to every descriptor. Zero marks no
     // test-thread owner. Values one through ten identify the workers.
@@ -973,7 +963,6 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
         threads.emplace_back([&, worker] {
             const auto owner_id = static_cast<unsigned>(worker + 1U);
             descq_t local_cache;
-            buffer_pool::return_workspace local_workspace;
             std::unordered_map<mem_buf_desc_t *, unsigned char> patterns;
             uint32_t random = owner_id;
 
@@ -1021,7 +1010,7 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
                         errors.fetch_or(duplicate_owner);
                         break;
                     }
-                    if (buffer->p_next_desc || buffer->lkey != owner_id) {
+                    if (buffer->p_next_desc || buffer->p_prev_desc || buffer->lkey != owner_id) {
                         errors.fetch_or(bad_descriptor);
                     }
                     const auto pattern = static_cast<unsigned char>(random + worker);
@@ -1032,7 +1021,8 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
                 // Keep a varying cache population and return the rest. Release
                 // ownership markers before another worker can fetch the returned buffers.
                 const size_t keep = random % (batch * 2U + 1U);
-                const size_t count = local_cache.size() > keep ? local_cache.size() - keep : 1U;
+                const size_t count =
+                    local_cache.size() > keep ? (local_cache.size() - keep) / batch * batch : 0U;
                 auto *buffer = local_cache.back();
                 for (size_t i = 0; i < count; ++i) {
                     if (!buffer || !change_owner(buffer, owner_id, 0) ||
@@ -1042,7 +1032,7 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
                     }
                     buffer = local_cache.prev(buffer);
                 }
-                pool->put_clean_buffers_thread_safe(&local_cache, count, local_workspace);
+                pool->put_clean_buffers_thread_safe(&local_cache, count);
                 ++returns[worker];
             } while (!errors.load() && std::chrono::steady_clock::now() < deadline);
 
@@ -1053,7 +1043,7 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
                     errors.fetch_or(wrong_return_owner);
                 }
             }
-            pool->put_clean_buffers_thread_safe(&local_cache, local_cache.size(), local_workspace);
+            pool->put_clean_buffers_thread_safe(&local_cache, local_cache.size());
         });
     }
 
@@ -1084,10 +1074,8 @@ TEST_F(buffer_pool_test, ten_ring_caches_fetch_and_return_for_five_seconds)
     }
 
     // Check complete buffer conservation and the global batch invariant.
-    // Fetch and return must not grow the pool or reallocate its index in this run.
+    // Fetch and return must not grow the pool in this run.
     EXPECT_EQ(created, pool->get_stats()->n_buffer_pool_created);
     EXPECT_EQ(created, pool->get_free_count());
-    EXPECT_EQ(capacity, index_capacity());
-    EXPECT_EQ(storage, index_storage());
     check_invariant();
 }
