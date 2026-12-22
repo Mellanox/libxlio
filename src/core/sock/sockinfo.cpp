@@ -137,16 +137,11 @@ sockinfo::~sockinfo()
         sock_stats::instance().return_stats_obj(m_p_socket_stats);
     }
 
-    bool toclose = (safe_mce_sys().deferred_close || is_xlio_socket()) && m_fd >= 0;
+    // XLIO owns the fd of every Ultra API socket.
+    assert(!m_is_xlio_socket || get_close_fd_on_destroy());
 
-#if defined(DEFINED_NGINX)
-    if (g_p_app->type == APP_NGINX) {
-        // Sockets from a socket pool are not closed during close(), so do it now.
-        toclose = toclose || (m_is_for_socket_pool && m_fd >= 0);
-    }
-#endif
-
-    if (toclose) {
+    // Close m_fd only if this object owns it. Otherwise m_fd may belong to the app or a new file.
+    if (get_close_fd_on_destroy() && m_fd >= 0) {
         int rc = SYSCALL(close, m_fd);
         if (rc != 0) {
             si_logdbg("close(fd=%d) failed with errno=%d", m_fd, errno);

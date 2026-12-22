@@ -163,7 +163,7 @@ time.sleep(25)
     def test_list_profiles_matches_execution_descriptors(self):
         namespace = runpy.run_path(str(RUN))
         profiles = namespace['PROFILES']
-        self.assertEqual(len(profiles), 20)
+        self.assertEqual(len(profiles), 21)
         result = self.invoke('--list-profiles')
         self.assertEqual(result.returncode, 0, result.stderr)
         for name, profile in profiles.items():
@@ -403,9 +403,9 @@ time.sleep(25)
                              '--addr=192.0.2.1,192.0.2.2')
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertEqual(len(calls), 20)
+        self.assertEqual(len(calls), 21)
         outputs = [next(a for a in c['args'] if a.startswith('--gtest_output=')) for c in calls]
-        self.assertEqual(len(set(outputs)), 20)
+        self.assertEqual(len(set(outputs)), 21)
         self.assertTrue(any(o.endswith('/test-basic.xml') for o in outputs))
         self.assertTrue(any(o.endswith('/test-worker-threads-bounded-poll-not-pow2.xml')
                             for o in outputs))
@@ -420,7 +420,11 @@ time.sleep(25)
         rules = [config['acceleration_control']['rules'][0]['actions'] for config in configs
                  if config.get('acceleration_control', {}).get('rules', [{}])[0].get('name') == '*']
         self.assertEqual(rules, [['use os tcp_client 192.0.2.2:*:*:*',
-                                 'use os tcp_server 192.0.2.2:*']] * 2)
+                                 'use os tcp_server 192.0.2.2:*']] * 2
+                         + [['use os tcp_server 192.0.2.1:*']])
+        deferred = [config for config in configs
+                    if config.get('core', {}).get('syscall', {}).get('deferred_close')]
+        self.assertEqual(len(deferred), 1)
         delegated = [config for config in configs
                      if config.get('performance', {}).get('threading', {}).get(
                          'internal_handler', {}).get('behavior') == 'delegate']

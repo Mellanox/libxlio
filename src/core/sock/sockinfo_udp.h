@@ -166,6 +166,8 @@ public:
     void set_params_for_socket_pool() override
     {
         m_is_for_socket_pool = true;
+        // close() keeps the fd of a pool socket open. The object closes it on destroy.
+        set_close_fd_on_destroy();
         set_rx_num_buffs_reuse(safe_mce_sys().nginx_udp_socket_pool_rx_num_buffs_reuse);
     }
     bool is_closable() override { return !m_is_for_socket_pool; }

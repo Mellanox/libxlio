@@ -232,10 +232,18 @@ bool handle_close(int fd, close_reason reason)
             // Save this value before pointer is destructed
             is_for_udp_pool = sockfd->m_is_for_socket_pool;
 #endif
-            g_p_fd_collection->del_sockfd(fd, is_for_udp_pool);
-            if (safe_mce_sys().deferred_close) {
+            if (sockfd->get_close_fd_on_destroy()) {
+                // The object closes fd on destroy.
+                to_close_now = false;
+            } else if (safe_mce_sys().deferred_close &&
+                       (reason == close_reason::APP_CLOSE || safe_mce_sys().is_threads_mode())) {
+                // Hand fd over to the object before del_sockfd() can destroy it.
+                // RM #5536124 is not fixed in worker threads mode: with deferred close, the object
+                // closes fd for every close reason, even when XLIO does not own fd.
+                sockfd->set_close_fd_on_destroy();
                 to_close_now = false;
             }
+            g_p_fd_collection->del_sockfd(fd, is_for_udp_pool);
         }
         if (fd_collection_get_epfd(fd)) {
             g_p_fd_collection->del_epfd(fd, cleanup);

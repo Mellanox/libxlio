@@ -433,6 +433,8 @@ void sockinfo_tcp::set_xlio_socket(const struct xlio_socket_attr *attr)
     tcp_acked(&m_pcb, nullptr);
     set_blocking(false);
     m_is_xlio_socket = true;
+    // XLIO owns the fd of an Ultra API socket.
+    set_close_fd_on_destroy();
 }
 
 void sockinfo_tcp::set_entity_context(entity_context *ctx)

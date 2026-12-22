@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
+#include <atomic>
 #include <unordered_map>
 #include <deque>
 #include <memory>
@@ -340,6 +341,11 @@ public:
     bool is_blocking(void) { return m_b_blocking; }
     bool flow_in_reuse(void) { return m_reuseaddr | m_reuseport; }
     bool is_shadow_socket_present() { return m_fd >= 0 && m_fd != m_rx_epfd; }
+    void set_close_fd_on_destroy() { m_close_fd_on_destroy.store(true, std::memory_order_relaxed); }
+    bool get_close_fd_on_destroy() const
+    {
+        return m_close_fd_on_destroy.load(std::memory_order_relaxed);
+    }
     uint32_t get_flow_tag_val() { return m_flow_tag_id; }
     in_protocol_t get_protocol(void) { return m_protocol; }
     socket_stats_t *get_sock_stats() const { return m_p_socket_stats; }
@@ -584,6 +590,9 @@ protected:
     struct xlio_rate_limit_t m_so_ratelimit;
     uint32_t m_pcp = 0U;
     uint32_t m_flow_tag_id = 0U; // Flow Tag for this socket
+    // The destructor closes m_fd only if this flag is set. In worker threads mode, a worker thread
+    // and the application thread can call handle_close() for the same fd at the same time.
+    std::atomic<bool> m_close_fd_on_destroy {false};
 
     /*
      * XLIO Ultra API
