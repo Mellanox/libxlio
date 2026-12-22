@@ -569,7 +569,8 @@ void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count)
     mem_buf_desc_t *last = nullptr;
     for (size_t offset = 0; offset < amount; offset += m_batch_size) {
         mem_buf_desc_t *head = nullptr;
-        for (size_t i = 0; i < m_batch_size; ++i) {
+        size_t remaining = m_batch_size;
+        do {
             auto *buff = buffers->get_and_pop_back();
             assert(buff->p_next_desc == nullptr);
             assert(buff->lwip_pbuf.ref == 0);
@@ -581,7 +582,7 @@ void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count)
             buff->p_prev_desc = nullptr;
             buff->p_next_desc = head;
             head = buff;
-        }
+        } while (--remaining);
         head->p_prev_desc = first;
         first = head;
         if (!last) {
