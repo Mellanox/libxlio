@@ -42,7 +42,7 @@ inline static void free_lwip_pbuf(struct pbuf *lwip_pbuf)
 }
 
 /**
- * RX uses one free list linked by p_next_desc. TX and zero-copy use batches.
+ * All pools use batches. RX uses one descriptor per batch, so only p_prev_desc links RX buffers.
  * Each batch contains exactly m_batch_size descriptors linked by p_next_desc.
  * The last descriptor has a null p_next_desc. Only the head uses p_prev_desc
  * to point to the next batch head. m_p_head points to the first complete batch.
@@ -77,7 +77,7 @@ public:
      * @return False if the entire refill cannot be satisfied, else True.
      * Failure leaves pDeque unchanged. A TX refill requires complete batches even
      * when the remainder could otherwise satisfy a smaller, unrounded request.
-     * A TX refill fails if its rounded count exceeds UINT32_MAX.
+     * A refill fails if its rounded count exceeds UINT32_MAX.
      * The caller must exclusively own pDeque throughout this operation.
      */
     bool get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owner, size_t count,
@@ -143,7 +143,7 @@ private:
     size_t m_n_buffers_created;
     mem_buf_desc_t *m_p_head;
 
-    // Fixed for the pool's lifetime: configured TX refill size, or zero for RX.
+    // Always positive. TX uses the validated refill size. RX uses 1 for exact counts.
     const size_t m_batch_size;
     mem_buf_desc_t *m_partial_head = nullptr;
 

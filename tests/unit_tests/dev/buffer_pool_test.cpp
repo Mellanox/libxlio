@@ -263,7 +263,7 @@ std::vector<mem_buf_desc_t *> buffer_pool_test::free_list()
                 ADD_FAILURE() << "Repeated descriptor in pool";
                 break;
             }
-            if (pool->m_batch_size && buffer != head) {
+            if (buffer != head) {
                 EXPECT_EQ(nullptr, buffer->p_prev_desc);
             }
             result.push_back(buffer);
@@ -271,20 +271,18 @@ std::vector<mem_buf_desc_t *> buffer_pool_test::free_list()
         }
         return length;
     };
-    if (pool->m_batch_size) {
-        for (auto *head = pool->m_p_head; head; head = head->p_prev_desc) {
-            const size_t length = append_chain(head);
-            EXPECT_EQ(pool->m_batch_size, length);
-            if (!length) {
-                break;
-            }
-        }
-        EXPECT_EQ(pool->m_n_buffers % pool->m_batch_size, append_chain(pool->m_partial_head));
-        EXPECT_EQ(0U, pool->m_n_buffers_created % pool->m_batch_size);
-    } else {
-        append_chain(pool->m_p_head);
-        EXPECT_EQ(nullptr, pool->m_partial_head);
+    if (pool->get_stats()->is_rx) {
+        EXPECT_EQ(1U, pool->m_batch_size);
     }
+    for (auto *head = pool->m_p_head; head; head = head->p_prev_desc) {
+        const size_t length = append_chain(head);
+        EXPECT_EQ(pool->m_batch_size, length);
+        if (!length) {
+            break;
+        }
+    }
+    EXPECT_EQ(pool->m_n_buffers % pool->m_batch_size, append_chain(pool->m_partial_head));
+    EXPECT_EQ(0U, pool->m_n_buffers_created % pool->m_batch_size);
     return result;
 }
 
