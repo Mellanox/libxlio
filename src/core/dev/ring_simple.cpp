@@ -825,26 +825,30 @@ mem_buf_desc_t *ring_simple::get_tx_buffers(pbuf_type type, uint32_t n_num_mem_b
 
 void ring_simple::return_to_global_pool()
 {
-    const uint32_t tx_return_bufs = m_tx_pool.size() / 2U;
-    if (unlikely(m_tx_pool.size() > (m_tx_num_bufs / 2) &&
-                 m_tx_num_bufs >= m_tx_bufs_compensate * 2U &&
-                 (m_tx_bufs_reuse_factor == 0U ||
-                  m_tx_pool_allocated / m_tx_bufs_reuse_factor >= tx_return_bufs))) {
+    // Keep the common path cheap. Calculate the whole-batch return only after
+    // the cache and ownership thresholds are met.
+    auto return_count = [this](uint32_t cached, uint32_t owned, uint64_t allocated) -> uint32_t {
+        if (cached <= owned / 2U || owned < m_tx_bufs_compensate * 2U) {
+            return 0;
+        }
+        const uint32_t count = cached / 2U / m_tx_bufs_compensate * m_tx_bufs_compensate;
+        return !m_tx_bufs_reuse_factor || allocated / m_tx_bufs_reuse_factor >= count ? count : 0;
+    };
+
+    const uint32_t tx_return_bufs =
+        return_count(m_tx_pool.size(), m_tx_num_bufs, m_tx_pool_allocated);
+    if (unlikely(tx_return_bufs)) {
         m_tx_num_bufs -= tx_return_bufs;
         m_p_ring_stat->n_tx_num_bufs = m_tx_num_bufs;
-        g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, tx_return_bufs,
-                                                        m_return_workspace);
+        g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, tx_return_bufs);
         m_tx_pool_allocated = 0U;
     }
-    const uint32_t zc_return_bufs = m_zc_pool.size() / 2U;
-    if (unlikely(m_zc_pool.size() > (m_zc_num_bufs / 2) &&
-                 m_zc_num_bufs >= m_tx_bufs_compensate * 2U &&
-                 (m_tx_bufs_reuse_factor == 0U ||
-                  m_zc_pool_allocated / m_tx_bufs_reuse_factor >= zc_return_bufs))) {
+    const uint32_t zc_return_bufs =
+        return_count(m_zc_pool.size(), m_zc_num_bufs, m_zc_pool_allocated);
+    if (unlikely(zc_return_bufs)) {
         m_zc_num_bufs -= zc_return_bufs;
         m_p_ring_stat->n_zc_num_bufs = m_zc_num_bufs;
-        g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, zc_return_bufs,
-                                                        m_return_workspace);
+        g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, zc_return_bufs);
         m_zc_pool_allocated = 0U;
     }
 }

@@ -11,7 +11,6 @@
 #include "tcp_rx_steering.h"
 #include <memory>
 #include <unordered_set>
-#include "dev/buffer_pool.h"
 #include "dev/net_device_table_mgr.h"
 #include "util/sock_addr.h"
 
@@ -415,8 +414,6 @@ protected:
 
     descq_t m_tx_pool;
     descq_t m_zc_pool;
-    // Both caches use this workspace under the ring TX lock or during teardown.
-    buffer_pool::return_workspace m_return_workspace;
     transport_type_t m_transport_type; /* transport ETH/IB */
     std::unique_ptr<ring_stats_t> m_p_ring_stat;
 
@@ -433,7 +430,7 @@ protected:
 private:
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
-    uint8_t padding[2] = {};
+    uint8_t padding[50] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");

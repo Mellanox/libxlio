@@ -1,6 +1,6 @@
 # XLIO Configuration Reference
 
-This file documents all 126 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
+This file documents all 128 XLIO runtime configuration parameters with their types, defaults, environment variables, and constraints.
 
 > **Auto-generated** from the JSON schema by `generate_docs.py`. Do not edit manually.
 
@@ -3550,7 +3550,7 @@ Batch size for fetching buffers from a global pool into a ring cache. Applies in
 
 When a cache cannot satisfy a request for X buffers, the ring fetches max(this value, X) additional buffers, rounded up to a multiple of this value. The full request is used, not just the shortage. This value also controls the initial copied-TX cache population and the minimum ring-owned count for returning buffers (twice this value).
 
-Returns to the global pool require more than half of the ring-owned buffers to be free and, if enabled, the [`ring_tx_bufs_reuse_factor`](#performanceringstxring_tx_bufs_reuse_factor) condition to pass. Each return transfers half of the free buffers.
+Returns to the global pool require more than half of the ring-owned buffers to be free and, if enabled, the [`ring_tx_bufs_reuse_factor`](#performanceringstxring_tx_bufs_reuse_factor) condition to pass. The ring rounds half of the free count down to a whole number of batches. It retains the buffers if no complete batch can be returned.
 
 Larger batches can reduce global-pool access frequency but retain more buffers per ring.
 
@@ -3562,9 +3562,9 @@ Larger batches can reduce global-pool access frequency but retain more buffers p
 >
 > **Maps to:** `XLIO_RING_TX_BUFS_REUSE_FACTOR`
 
-Zero (default) disables the reuse check. The ring then returns half the free buffers when it owns at least two refill batches and more than half its buffers are free.
+Zero (default) disables the reuse check. The ring then can return complete batches when it owns at least two refill batches and more than half its buffers are free.
 
-Each ring independently counts the buffers successfully allocated from its copied-TX and zero-copy caches (AC). For each cache, return_count is half of its currently free buffers, rounded down. For a positive factor, a return also requires AC / factor >= return_count. The AC counter starts at zero and resets when that cache returns buffers to its global pool. Fetching buffers and freeing buffers into the ring cache do not reset it.
+Each ring independently counts the buffers successfully allocated from its copied-TX and zero-copy caches (AC). For each cache, return_count is half of its currently free buffers, rounded down to a multiple of the refill batch size. For a positive factor, a return also requires AC / factor >= return_count. The AC counter starts at zero and resets when that cache returns buffers to its global pool. Fetching buffers and freeing buffers into the ring cache do not reset it.
 
 With a factor of 100 and return_count=256, the ratio condition first permits a return at AC=25600.
 

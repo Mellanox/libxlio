@@ -861,6 +861,7 @@ TEST_F(output, config_tx_ring_elements_count_below_minimum)
 
         ASSERT_NE(0, rc) << text;
         ASSERT_NE(std::string::npos,
-                  text.find(std::string("Value ") + value + " is less than minimum 2")) << text;
+                  text.find(std::string("Value ") + value + " is less than minimum 2"))
+            << text;
     }
 }
