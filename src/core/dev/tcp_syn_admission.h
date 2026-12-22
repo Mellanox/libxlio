@@ -3,8 +3,8 @@
  * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
-#ifndef XLIO_TCP_RX_STEERING_H
-#define XLIO_TCP_RX_STEERING_H
+#ifndef XLIO_TCP_SYN_ADMISSION_H
+#define XLIO_TCP_SYN_ADMISSION_H
 
 #include "l4_rx_steering.h"
 
@@ -16,8 +16,6 @@ class ring_slave;
 
 // The listening socket receives the SYN and processes the handshake for the pending child.
 class sockinfo_tcp;
-
-void log_tcp_listener_steering(sockinfo_tcp &listener, int parent_fd, int worker_id);
 
 // The ring stores one admission record per listener registration. Receive dispatch copies
 // the selected record to the callback stack. The ring checks the registration ID again

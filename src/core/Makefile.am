@@ -79,9 +79,10 @@ libxlio_la_SOURCES := \
 	dev/l4_wire_port_claims.h \
 	dev/l4_wire_port_claims.cpp \
 	dev/l4_rx_steering.h \
-	dev/l4_rx_steering.cpp \
-	dev/tcp_rx_steering.cpp \
-	dev/tcp_rx_steering.h \
+	dev/l4_rx_device_selection.h \
+	dev/l4_rx_device_selection.cpp \
+	dev/tcp_syn_admission.cpp \
+	dev/tcp_syn_admission.h \
 	dev/tcp_rx_log.h \
 	dev/rfs_tcp_conn_gro.cpp \
 	dev/rfs_tcp_conn_gro.h \
@@ -142,6 +143,7 @@ libxlio_la_SOURCES := \
 	\
 	proto/transparent_bind_plan.cpp \
 	proto/transparent_bind_plan_cache.cpp \
+	proto/transparent_bind_plan_runtime.cpp \
 	proto/transparent_bind_plan_cache.h \
 	proto/transparent_bind_plan.h \
 	proto/ip_frag.cpp \

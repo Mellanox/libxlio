@@ -23,14 +23,6 @@ struct tuning_report_counters_t {
     // Two registrations that share one physical rule each contribute to this total.
     std::atomic<uint64_t> m_transparent_registrations {0};
 
-    // Count pending children that acquire an exact receive entry through an additional rule.
-    // This records admission of the SYN. The client can still fail to complete the handshake.
-    std::atomic<uint64_t> m_transparent_admissions {0};
-
-    // Count packets for which the ring examined an additional listener entry and found no
-    // matching registration. A successful lookup at a later candidate avoids this increment.
-    std::atomic<uint64_t> m_transparent_software_misses {0};
-
     // Count listener attach attempts that cannot install all requested additional steering.
     // This includes an unsupported ring type. One attempt can involve several hardware rules.
     std::atomic<uint64_t> m_transparent_install_failures {0};

@@ -101,6 +101,7 @@ unit_tests_SOURCES = \
 	proto/mapping_test.cpp \
 	proto/transparent_bind_plan_test.cpp \
 	proto/transparent_bind_plan_cache_test.cpp \
+	$(top_srcdir)/src/core/proto/transparent_bind_plan.cpp \
 	$(top_srcdir)/src/core/proto/transparent_bind_plan_cache.cpp \
 	$(top_srcdir)/src/core/netlink/transparent_bind_plan_discovery.cpp \
 	$(top_srcdir)/src/core/netlink/transparent_bind_plan_ipt.c \

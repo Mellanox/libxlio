@@ -7,17 +7,28 @@
 #include "rfs_tcp_conn_gro.h"
 #include "tcp_rx_log.h"
 #include "core/sock/sockinfo_tcp.h"
+#include <mutex>
+
+bool rfs_tcp_conn_gro::s_is_gro_enabled = false;
 
 rfs_tcp_conn_gro::rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match,
                                    const tcp_syn_admission &admission, sockinfo_tcp *child)
-    : rfs_uc_tcp_gro(&flow, admission.m_ring, nullptr, FLOW_TAG_MASK)
-    , m_additional(admission.m_additional)
-    , m_owner(child)
+    // Let the RFS constructor apply the same worker restrictions as for a flow-based
+    // child. Only promote() can install this tag. The pending child uses the listener rule.
+    : rfs_uc_tcp_gro(&flow, admission.m_ring, nullptr,
+                     safe_mce_sys().tcp_3t_rules
+                         ? FLOW_TAG_MASK
+                         : admission.m_ring->get_flow_tag(child->get_flow_tag_val()))
     , m_pending_listener(admission.m_listener)
     , m_shared_match(&match)
     , m_registration_id(admission.m_registration)
-    , m_worker(admission.m_worker)
 {
+    static std::once_flag gro_once;
+    std::call_once(gro_once, [] { s_is_gro_enabled = safe_mce_sys().gro_streams_max != 0; });
+
+    if (!add_sink(child)) {
+        throw std::bad_alloc();
+    }
     if (admission.m_additional) {
         vlog_printf(VLOG_DEBUG,
                     "capture-syn client=%s original=%s registration=%lu ifindex=%d "
@@ -33,22 +44,17 @@ rfs_tcp_conn_gro::rfs_tcp_conn_gro(flow_tuple &flow, shared_match &match,
 
 void rfs_tcp_conn_gro::log_exact(const char *action) const
 {
-    if (m_additional) {
-        vlog_printf(VLOG_DEBUG,
-                    "capture-exact action=%s client=%s original=%s rule=%p rx_queue=%p priority=%u "
-                    "src_mask=%#x dst_mask=%#x src_port_mask=%u dst_port_mask=%u\n",
-                    action, tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), m_rfs_flow,
-                    static_cast<ring_simple *>(m_p_ring)->get_hw_rx_queue(), m_priority,
-                    m_match_mask.src.ipv4, m_match_mask.dst.ipv4, m_match_mask.src_port,
-                    m_match_mask.dst_port);
-    }
+    vlog_printf(VLOG_DEBUG,
+                "tcp-exact action=%s registration=%lu rule=%p priority=%u "
+                "src_mask=%#x dst_mask=%#x src_port_mask=%u dst_port_mask=%u\n",
+                action, m_registration_id, m_rfs_flow, m_priority, m_match_mask.src.ipv4,
+                m_match_mask.dst.ipv4, m_match_mask.src_port, m_match_mask.dst_port);
 }
 
 void rfs_tcp_conn_gro::retire()
 {
-    if (m_owner->get_rfs_ptr() == this) {
-        m_owner->set_rfs_ptr(nullptr);
+    if (get_owner()->get_rfs_ptr() == this) {
+        get_owner()->set_rfs_ptr(nullptr);
     }
     release_gro();
     release_dispatch();
@@ -76,9 +82,6 @@ bool rfs_tcp_conn_gro::promote()
     if (!m_pending_listener) {
         return true;
     }
-    if (!add_sink(m_owner)) {
-        return false;
-    }
     if (!safe_mce_sys().tcp_3t_rules) {
         bool created;
         try {
@@ -88,24 +91,18 @@ bool rfs_tcp_conn_gro::promote()
             created = m_rfs_flow != nullptr;
         }
         if (!created) {
-            del_sink(m_owner);
             return false;
         }
         m_p_ring->release_listener_match(*m_shared_match);
         m_shared_match = nullptr;
         log_exact("install");
     }
+    // The receive lock prevents dispatch until the rule and the socket pointer are ready.
+    // A failed installation leaves the pending child attached to the listener.
     m_pending_listener = nullptr;
-    m_owner->set_rfs_ptr(this);
-    if (m_additional) {
-        vlog_printf(VLOG_DEBUG,
-                    "capture-promote client=%s original=%s registration=%lu fd=%d "
-                    "worker=%d rx_queue=%p steering=%s\n",
-                    tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), m_registration_id, m_owner->get_fd(),
-                    m_worker, static_cast<ring_simple *>(m_p_ring)->get_hw_rx_queue(),
-                    m_shared_match ? "3t" : "5t");
-    }
+    get_owner()->set_rfs_ptr(this);
+    vlog_printf(VLOG_DEBUG, "tcp-promote registration=%lu fd=%d steering=%s\n", m_registration_id,
+                get_owner()->get_fd(), m_shared_match ? "3t" : "5t");
     return true;
 }
 
@@ -122,22 +119,16 @@ bool rfs_tcp_conn_gro::rx_dispatch_packet(mem_buf_desc_t *packet, void *ready)
         !m_p_ring->has_tcp_registration(m_registration_id)) {
         return false;
     }
-    if (m_additional && !m_pending_listener && packet->rx.sz_payload) {
-        vlog_printf(VLOG_DEBUG, "capture-rx client=%s original=%s fd=%d bytes=%zu\n",
-                    tcp_rx_log::peer(m_flow_tuple).c_str(),
-                    tcp_rx_log::service(m_flow_tuple).c_str(), m_owner->get_fd(),
-                    static_cast<size_t>(packet->rx.sz_payload));
-    }
     retain_dispatch();
     bool keep;
     if (!m_pending_listener) {
-        keep = safe_mce_sys().gro_streams_max ? rfs_uc_tcp_gro::rx_dispatch_packet(packet, ready)
-                                              : rfs_uc::rx_dispatch_packet(packet, ready);
+        keep = s_is_gro_enabled ? rfs_uc_tcp_gro::rx_dispatch_packet(packet, ready)
+                                : rfs_uc::rx_dispatch_packet(packet, ready);
     } else {
         packet->reset_ref_count();
         keep = m_pending_listener->rx_input_cb(packet, ready);
     }
-    // A terminal handshake error can retire this RFS inside the callback.
+    // The application can detach the child during the receive callback.
     release_dispatch();
     return keep;
 }

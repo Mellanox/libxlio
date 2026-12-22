@@ -8,7 +8,7 @@
 #define XLIO_RFS_TCP_SHARED_H
 
 #include "dev/rfs_uc.h"
-#include "dev/tcp_rx_steering.h"
+#include "dev/tcp_syn_admission.h"
 #include <vector>
 
 // Group the listeners that share one software destination key on a receive ring.
@@ -24,9 +24,10 @@ public:
     // and copies it before passing the packet to the socket.
     std::vector<tcp_syn_admission> m_registrations;
 
-    // Return the first registration whose address prefixes and worker partition
-    // match the packet. Additional rules accept only an initial SYN. Return null on a miss.
-    const tcp_syn_admission *select(const mem_buf_desc_t *packet) const;
+    // Start at next and advance it past the matching registration. If the listener is full,
+    // the caller can resume the search at the next registration under the same key.
+    // Additional rules accept only an initial SYN. Return null when no more entries match.
+    const tcp_syn_admission *select_next(const mem_buf_desc_t *packet, size_t &next) const;
 
     // Withdraw each remaining registration from its ring to release its hardware reference
     // and any wire-port claim.

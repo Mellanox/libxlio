@@ -148,9 +148,6 @@ typedef std::unordered_map<uint32_t, uint32_t> tc_class_priority_map;
  */
 class net_device_val {
 public:
-    // All simple receive rings on this network device share this registry. It lets workers
-    // share a transparent wire port and rejects a second bound endpoint for that port.
-    l4_wire_port_claims m_wire_port_claims;
     enum state { DOWN, UP, RUNNING, INVALID };
     enum bond_type { NO_BOND, ACTIVE_BACKUP, LAG_8023ad };
     enum bond_xmit_hash_policy {
@@ -165,6 +162,8 @@ public:
     };
 
 public:
+    l4_wire_port_claims &get_wire_port_claims() { return m_wire_port_claims; }
+
     net_device_val(struct net_device_val_desc *desc);
     /* on init:
      *      get ibv, sys channel handlers from the relevant collections.
@@ -272,6 +271,10 @@ private:
     void print_ips();
     bool get_up_and_active_slaves(bool *up_and_active_slaves, size_t size);
     void configure();
+
+    // All simple receive rings on this network device share this registry. It lets workers
+    // share a transparent wire port and rejects a second bound endpoint for that port.
+    l4_wire_port_claims m_wire_port_claims;
 
     /* See: RFC 3549 2.3.3.1. */
     int m_if_idx; /* Uniquely identifies interface (not unique: eth4 and eth4:5 has the same idx) */

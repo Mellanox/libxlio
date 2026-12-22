@@ -34,9 +34,10 @@
 #include "proto/xlio_lwip.h"
 #include "proto/xlio_time.h"
 #include "core/lwip/tcp_rto.h"
+#include "core/dev/l4_rx_device_selection.h"
 #include "core/dev/ring_simple.h"
 #include "core/dev/ring_slave.h"
-#include "core/dev/tcp_rx_steering.h"
+#include "core/dev/tcp_syn_admission.h"
 #include "proto/dst_entry_tcp.h"
 #include "iomux/io_mux_call.h"
 #include "sock-redirect.h"
@@ -418,7 +419,7 @@ void sockinfo_tcp::set_xlio_socket(const struct xlio_socket_attr *attr)
     m_ring_alloc_log_rx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_rx.set_user_id_key(reinterpret_cast<uint64_t>(m_p_group));
     m_ring_alloc_log_rx.set_use_locks(!!(m_p_group->get_flags() & XLIO_GROUP_FLAG_SAFE));
-    m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+    reset_ingress_ring_allocation();
 
     m_ring_alloc_log_tx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_tx.set_user_id_key(reinterpret_cast<uint64_t>(m_p_group));
@@ -451,7 +452,7 @@ void sockinfo_tcp::set_entity_context(entity_context *ctx)
     m_ring_alloc_log_rx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_rx.set_user_id_key(reinterpret_cast<uint64_t>(m_entity_context));
     m_ring_alloc_log_rx.set_use_locks(current_locks || is_safe_ctx);
-    m_ring_alloc_logic_rx = ring_allocation_logic_rx(get_fd(), m_ring_alloc_log_rx);
+    reset_ingress_ring_allocation();
 
     m_ring_alloc_log_tx.set_ring_alloc_logic(RING_LOGIC_PER_USER_ID);
     m_ring_alloc_log_tx.set_user_id_key(reinterpret_cast<uint64_t>(m_entity_context));
@@ -2962,8 +2963,6 @@ bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void 
 
     save_strq_stats(p_rx_pkt_mem_buf_desc_info->rx.strides_num);
 
-    m_iomux_ready_fd_array = (fd_array_t *)pv_fd_ready_array;
-
     if (unlikely(get_tcp_state(&m_pcb) == LISTEN)) {
         // Listen socket is always 3T and so rx.src/dst are set as part of no-flow-id path.
         pcb = get_syn_received_pcb(p_rx_pkt_mem_buf_desc_info->rx.src,
@@ -2975,16 +2974,17 @@ bool sockinfo_tcp::rx_input_cb(mem_buf_desc_t *p_rx_pkt_mem_buf_desc_info, void 
             if (m_syn_received.size() >= (size_t)m_backlog &&
                 p_rx_pkt_mem_buf_desc_info->rx.tcp.p_tcp_h->syn) {
                 // TODO: consider check if we can now drain into Q of established
-                si_tcp_logdbg("SYN/CTL packet drop. established-backlog=%d (limit=%d)",
+                si_tcp_logdbg("Listener declined SYN. established-backlog=%d (limit=%d)",
                               (int)m_syn_received.size(), m_backlog);
                 unlock_tcp_con();
-                return false; // return without inc_ref_count() => packet will be dropped
+                return false; // Another matching listener can still accept this SYN.
             }
         }
     } else {
         pcb = &m_pcb;
     }
 
+    m_iomux_ready_fd_array = (fd_array_t *)pv_fd_ready_array;
     p_rx_pkt_mem_buf_desc_info->inc_ref_count();
     lwip_pbuf_init_custom(p_rx_pkt_mem_buf_desc_info);
 
@@ -3768,7 +3768,7 @@ bool sockinfo_tcp::attach_tcp_listen_rules(bool ip_transparent)
         l4_rx_device_selection::report_failure(m_fd);
     }
     if (local_ok && !m_rx_flow_map.empty()) {
-        m_ring_alloc_logic_rx.pin_ingress_ring();
+        pin_ingress_ring();
     }
     return local_ok;
 }
@@ -3804,7 +3804,7 @@ bool sockinfo_tcp::attach_tcp_pending(const tcp_syn_admission &admission)
         bool ok = admission.m_ring->attach_tcp_pending(flow, this, admission);
         lock_rx_q();
         if (ok) {
-            m_ring_alloc_logic_rx.pin_ingress_ring();
+            pin_ingress_ring();
             return true;
         }
         m_rx_flow_map.erase(flow);

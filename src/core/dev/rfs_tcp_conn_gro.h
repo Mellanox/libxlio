@@ -8,15 +8,11 @@
 #define XLIO_RFS_TCP_CONN_GRO_H
 
 #include "dev/rfs_uc_tcp_gro.h"
-#include "dev/tcp_rx_steering.h"
+#include "dev/tcp_syn_admission.h"
 
 // Deliver packets for a connection admitted by a listener registration. The base
 // class processes established packets when the ring enables GRO.
 class rfs_tcp_conn_gro final : public rfs_uc_tcp_gro {
-    // True if the SYN arrived through an additional transparent rule. Keep this flag
-    // for diagnostic messages after a 5T child releases its shared rule.
-    bool m_additional = false;
-
 public:
     // Hold the registered flow while a socket callback consumes the batch.
     void flush(void *ready) override;
@@ -31,7 +27,7 @@ public:
     ~rfs_tcp_conn_gro() override;
 
     // Switch packet delivery to the child after the handshake. In 5-tuple mode, install
-    // the exact rule first. Return false if the child sink or its rule cannot be installed.
+    // the exact rule first. Return false if the rule cannot be installed.
     bool promote();
 
     // Clear the socket reference to this flow, flush any GRO stream and release the map
@@ -42,11 +38,16 @@ public:
     // Hold a reference during delivery because the callback can remove this flow.
     bool rx_dispatch_packet(mem_buf_desc_t *packet, void *ready) override;
 
-    // Child socket for this exact wire tuple. The ring checks the owner before promotion or
-    // removal. After promotion the child receives packets directly.
-    sockinfo_tcp *m_owner = nullptr;
+    // The first sink is the child that owns this exact tuple, even during the handshake.
+    // The ring checks this socket before it promotes or removes the flow.
+    sockinfo *get_owner() const { return m_sinks_list[0]; }
 
 private:
+    // XLIO sets the GRO configuration once for the lifetime of the process.
+    // The first constructor saves the setting for all connections. Packet dispatch
+    // can then select the receive path without reading the configuration again.
+    static bool s_is_gro_enabled;
+
     // Hold the flow across a receive callback. The callback can remove the exact tuple
     // from the ring and release the reference that the map held.
     void retain_dispatch() { ++m_dispatch_refs; }
@@ -55,7 +56,7 @@ private:
     void release_dispatch();
 
     // The listener receives handshake packets while this pointer is set. Promotion
-    // clears it after the child sink and any required exact hardware rule are ready.
+    // clears it after any required exact hardware rule is ready.
     sockinfo_tcp *m_pending_listener = nullptr;
 
     // The ring owns this match. A non-null pointer holds one hardware reference.
@@ -67,16 +68,17 @@ private:
     // ring checks this ID even if another listener now uses the same hardware match.
     uint64_t m_registration_id = 0;
 
-    // Identifies the Envoy worker that admitted this connection. The promotion log
-    // uses this value after the listener has finished the handshake. Other callers use -1.
-    int m_worker = -1;
-
     // The exact map holds one reference. Each active receive callback holds another.
-    // Removing the entry releases the map reference. The last callback can then delete the RFS.
+    // An application can detach the child while the RFS still processes a packet.
+    // For example, the following calls can remove the map entry during dispatch.
+    //   rx_dispatch_packet() -> rx_input_cb() -> lwIP -> application RX callback
+    //   -> xlio_socket_detach_group() -> detach_xlio_group() -> detach_receiver()
+    //   -> ring_slave::detach_flow() -> retire() -> release_dispatch()
+    // This releases the map reference. GRO can still access the RFS after the callback
+    // returns. The last dispatch reference keeps the RFS alive until that work is complete.
     unsigned m_dispatch_refs = 1;
 
-    // Log installation or release of an exact NIC rule for a transparent connection.
-    // Include the wire endpoints, queue and masks so the rule can be identified.
+    // Use the registration ID to correlate the exact NIC rule with the listener.
     void log_exact(const char *action) const;
 };
 

@@ -9,7 +9,7 @@
 #include <cstring>
 #include <vector>
 
-#include "core/dev/tcp_rx_steering.h"
+#include "core/dev/tcp_syn_admission.h"
 #include "core/lwip/tcp.h"
 #include "core/lwip/tcp_impl.h"
 #include "core/lwip/tcp_rto.h"
@@ -31,6 +31,8 @@ struct ack_packet {
     u32_t ackno;
     u16_t flags;
     u32_t len;
+    u16_t src_port;
+    u16_t dst_port;
 };
 
 struct ack_tx_buffer {
@@ -66,7 +68,8 @@ static err_t capture_ack_output(struct pbuf *p, struct tcp_seg *seg, void *pcb, 
     (void)pcb;
     (void)flags;
     const tcp_hdr *th = static_cast<const tcp_hdr *>(p->payload);
-    g_ack_packets.push_back({ntohl(th->ackno), static_cast<u16_t>(TCPH_FLAGS(th)), p->tot_len});
+    g_ack_packets.push_back({ntohl(th->ackno), static_cast<u16_t>(TCPH_FLAGS(th)), p->tot_len,
+                             ntohs(th->src), ntohs(th->dest)});
     return ERR_OK;
 }
 
@@ -310,7 +313,7 @@ static void init_ack_test_pcb(tcp_pcb &pcb, u32_t &received)
 
 } // namespace
 
-TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
+static void check_passive_open(err_t result)
 {
     register_noop_free_hooks();
     // Keep the child PCB and the admission pointer available after the listener callbacks
@@ -320,10 +323,17 @@ TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
         // injecting the SYN and checks that the listener kept its own port.
         tcp_pcb m_child {};
 
+        // Return ERR_OK to send a SYN-ACK or ERR_ABRT to stop after admission.
+        err_t m_result = ERR_ABRT;
+
         // The SYN callback saves the admission pointer it received. The test compares it with
         // the pointer passed into the receive path for this packet.
         const tcp_syn_admission *m_selected = nullptr;
     } seen;
+    seen.m_result = result;
+    init_established_pcb(seen.m_child);
+    seen.m_child.private_state = CLOSED;
+    enable_ack_output(seen.m_child);
     tcp_pcb listener {};
     tcp_syn_admission admission {};
     listener.private_state = LISTEN;
@@ -334,8 +344,9 @@ TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
         return ERR_OK;
     };
     listener.syn_handled_cb = [](void *arg, tcp_pcb *, const tcp_syn_admission *match) -> err_t {
-        static_cast<observation *>(arg)->m_selected = match;
-        return ERR_ABRT;
+        observation *state = static_cast<observation *>(arg);
+        state->m_selected = match;
+        return state->m_result;
     };
 
     test_rx_packet packet;
@@ -346,6 +357,23 @@ TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
     EXPECT_EQ(50001, seen.m_child.remote_port);
     EXPECT_EQ(SYN_RCVD, get_tcp_state(&seen.m_child));
     EXPECT_EQ(&admission, seen.m_selected);
+}
+
+TEST(tcp_in, passive_open_preserves_wire_port_and_selecting_registration)
+{
+    check_passive_open(ERR_ABRT);
+    EXPECT_TRUE(g_ack_packets.empty());
+}
+
+TEST(tcp_in, admitted_syn_sends_syn_ack_from_wire_port)
+{
+    check_passive_open(ERR_OK);
+    ASSERT_EQ(1U, g_ack_packets.size());
+    const ack_packet &reply = g_ack_packets.front();
+    EXPECT_EQ(TCP_SYN | TCP_ACK, reply.flags);
+    EXPECT_EQ(50002, reply.src_port);
+    EXPECT_EQ(50001, reply.dst_port);
+    EXPECT_EQ(1001U, reply.ackno);
 }
 
 TEST(tcp_in, eligible_time_wait_syn_reuses_closed_child_and_sends_syn_ack)

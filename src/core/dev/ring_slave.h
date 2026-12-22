@@ -8,7 +8,7 @@
 #define RING_SLAVE_H_
 
 #include "ring.h"
-#include "tcp_rx_steering.h"
+#include "tcp_syn_admission.h"
 #include <memory>
 #include <unordered_set>
 #include "dev/net_device_table_mgr.h"
@@ -299,6 +299,12 @@ public:
     virtual void inc_tx_retransmissions_stats(ring_user_id_t id) override;
     bool rx_process_buffer(mem_buf_desc_t *p_rx_wc_buf_desc, void *pv_fd_ready_array);
 
+    // Return the socket tag only if this ring can receive tagged packets.
+    inline uint32_t get_flow_tag(uint32_t socket_tag) const
+    {
+        return m_flow_tag_enabled ? socket_tag : 0U;
+    }
+
     // Install local rules for each receive address and additional rules on the selected devices.
     // Append successful attachments so the socket can remove them. Return false on failure
     // and clear local_ok if installation failed for a local bind.
@@ -313,7 +319,8 @@ public:
                                 const sock_addr &destination, counter_and_ibv_flows *&record);
 
     // Look for a listener at the local address and port, at the wildcard address and port,
-    // then at the all-port key. Return the receive callback result when a registration matches.
+    // then at the all-port key. At the first key with a match, try eligible listeners until
+    // one consumes the packet or all decline it.
     bool dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready);
 
     // Publish the pending child under its exact wire tuple and hold the rule that admitted
@@ -428,6 +435,9 @@ protected:
     template <typename KEY4T, typename KEY2T, typename HDR> friend class steering_handler;
 
 private:
+    // Allocate a unique ID for a TCP listener registration across all rings.
+    static uint64_t next_registration_id();
+
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
     uint8_t padding[50] = {};
