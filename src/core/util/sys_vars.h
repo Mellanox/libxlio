@@ -189,6 +189,7 @@ public:
     uint32_t tx_prefetch_bytes;
     uint32_t tx_bufs_batch_udp;
     uint32_t tx_bufs_batch_tcp;
+    // The JSON schema and legacy environment parser require a TX refill size of at least 1.
     uint32_t ring_tx_bufs_compensate;
     uint32_t ring_tx_bufs_reuse_factor;
     uint32_t tx_segs_batch_tcp;
