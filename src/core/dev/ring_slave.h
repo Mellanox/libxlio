@@ -8,7 +8,7 @@
 #define RING_SLAVE_H_
 
 #include "ring.h"
-#include "tcp_rx_steering.h"
+#include "tcp_syn_admission.h"
 #include <memory>
 #include <unordered_set>
 #include "dev/net_device_table_mgr.h"

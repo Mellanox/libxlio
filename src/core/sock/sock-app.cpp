@@ -8,7 +8,7 @@
 #include "config.h"
 #endif
 
-#include "dev/tcp_rx_steering.h"
+#include "proto/transparent_bind_plan.h"
 #include <sock/sockinfo.h>
 #include <sock/sock-redirect.h>
 #include <sock/sockinfo_tcp.h>
@@ -153,11 +153,21 @@ static void log_worker_listener(sockinfo *si, int parent_fd, int worker_id)
     if (g_vlogger_level < VLOG_DEBUG || g_p_app->type != APP_ENVOY) {
         return;
     }
-    auto *listener = dynamic_cast<sockinfo_tcp *>(si);
+    sockinfo_tcp *listener = dynamic_cast<sockinfo_tcp *>(si);
     if (!listener || !listener->is_ip_transparent() || listener->isPassthrough()) {
         return;
     }
-    log_tcp_listener_steering(*listener, parent_fd, worker_id);
+
+    const transparent_bind_plan *plan = peek_transparent_bind_plan();
+    sock_addr bound;
+    socklen_t len = bound.get_socklen();
+    if (plan && listener->getsockname(bound.get_p_sa(), &len) == 0) {
+        const int fd = listener->get_fd();
+        vlog_printf(VLOG_DEBUG, "%s local=%s fd=%d parent_fd=%d worker=%d entries=%zu\n",
+                    fd == parent_fd ? "capture-worker-listener" : "capture-worker-copy",
+                    bound.to_str_ip_port(true).c_str(), fd, parent_fd, worker_id,
+                    plan->entry_count());
+    }
 }
 
 static int init_worker(int worker_id, int listen_fd)

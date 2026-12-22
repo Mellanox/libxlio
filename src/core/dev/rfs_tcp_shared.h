@@ -8,7 +8,7 @@
 #define XLIO_RFS_TCP_SHARED_H
 
 #include "dev/rfs_uc.h"
-#include "dev/tcp_rx_steering.h"
+#include "dev/tcp_syn_admission.h"
 #include <vector>
 
 // Group the listeners that share one software destination key on a receive ring.
