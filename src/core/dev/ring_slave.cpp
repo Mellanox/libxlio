@@ -4,16 +4,22 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
+#include <algorithm>
+#include <atomic>
 #include <inttypes.h>
+#include <map>
 #include <netinet/ip6.h>
 #include "ring_slave.h"
 #include "proto/ip_frag.h"
 #include "dev/rfs_mc.h"
 #include "dev/rfs_tcp_conn_gro.h"
 #include "dev/rfs_tcp_shared.h"
+#include "proto/transparent_bind_plan.h"
 #include "sock/fd_collection.h"
+#include "sock/sock-app.h"
 #include "sock/sockinfo_tcp.h"
 #include "proto/tls.h"
+#include "core/tuning_report_printer.h"
 
 #undef MODULE_NAME
 #define MODULE_NAME "ring_slave"
@@ -572,6 +578,352 @@ bool ring_slave::detach_flow(flow_tuple &flow_spec_5t, sockinfo *sink, rfs_rule 
     return (flow_spec_5t.get_family() == AF_INET
                 ? m_steering_ipv4.detach_flow(flow_spec_5t, sink, rule_extract)
                 : m_steering_ipv6.detach_flow(flow_spec_5t, sink, rule_extract));
+}
+
+uint64_t ring_slave::next_registration_id()
+{
+    // Each ring has its own receive lock. Use one atomic counter across all rings.
+    static std::atomic<uint64_t> next_registration {1};
+    return next_registration++;
+}
+
+void ring_slave::destroy_listener_rule(rfs_rule *rule)
+{
+    delete rule;
+    __atomic_fetch_sub(&m_p_ring_stat->n_rx_steering_rules, 1U, __ATOMIC_RELAXED);
+}
+
+void ring_slave::withdraw_tcp_registration(const tcp_syn_admission &registration)
+{
+    m_active_registration_ids.erase(registration.m_registration);
+    if (registration.m_scope.m_priority != l4_shared_local) {
+        m_wire_port_claims->withdraw(registration.m_destination.get_in_port());
+    }
+    release_listener_match(
+        m_tcp_dst_port_attach_map.at(registration.m_scope).at(registration.m_destination));
+}
+
+void ring_slave::release_listener_match(shared_match &match)
+{
+    auto &rule = match.m_rule;
+    --rule.counter;
+    vlog_printf(VLOG_DEBUG, "tcp-filter-release rule=%p priority=%u references=%d\n",
+                rule.rfs_rule_holder, match.m_scope_key->m_priority, rule.counter);
+    if (!rule.counter) {
+        destroy_listener_rule(rule.rfs_rule_holder);
+        auto outer = m_tcp_dst_port_attach_map.find(*match.m_scope_key);
+        outer->second.erase(outer->second.find(*match.m_destination_key));
+        if (outer->second.empty()) {
+            m_tcp_dst_port_attach_map.erase(outer);
+        }
+    }
+}
+
+bool ring_slave::acquire_listener_match(rfs &builder, const sock_addr &bound,
+                                        const l4_rule_scope &scope, const sock_addr &destination,
+                                        counter_and_ibv_flows *&record)
+{
+    auto outer = m_tcp_dst_port_attach_map.emplace(
+        std::piecewise_construct, std::forward_as_tuple(scope), std::forward_as_tuple());
+    auto &inner = outer.first->second;
+    std::pair<shared_match_map::iterator, bool> match;
+    try {
+        match = inner.emplace(destination, shared_match {});
+    } catch (const std::bad_alloc &) {
+        if (outer.second) {
+            m_tcp_dst_port_attach_map.erase(outer.first);
+        }
+        throw;
+    }
+    auto &record_value = match.first->second;
+    auto &physical = record_value.m_rule;
+    try {
+        if (match.second) {
+            record_value.m_scope_key = &outer.first->first;
+            record_value.m_destination_key = &match.first->first;
+            physical.rfs_rule_holder = builder.create_listener_rule(scope, destination);
+        }
+        if (physical.rfs_rule_holder &&
+            (scope.m_priority == l4_shared_local ||
+             m_wire_port_claims->acquire(destination.get_in_port(), bound, get_if_index()))) {
+            ++physical.counter;
+            record = &physical;
+            return true;
+        }
+    } catch (const std::bad_alloc &) {
+        // The match has not acquired a reference. Undo only new hardware below.
+    }
+    if (match.second) {
+        if (physical.rfs_rule_holder) {
+            destroy_listener_rule(physical.rfs_rule_holder);
+        }
+        inner.erase(match.first);
+        if (inner.empty()) {
+            m_tcp_dst_port_attach_map.erase(scope);
+        }
+    }
+    return false;
+}
+
+bool ring_slave::attach_tcp_listener(sockinfo_tcp *sink, const sock_addr &bound,
+                                     const std::vector<l4_rx_interface> &interfaces,
+                                     bool ip_transparent, bool &local_ok,
+                                     std::vector<flow_tuple_with_local_if> &attached)
+{
+    const auto *plan = ip_transparent &&
+            std::any_of(interfaces.begin(), interfaces.end(),
+                        [](const l4_rx_interface &iface) { return iface.m_bind_additional; })
+        ? peek_transparent_bind_plan()
+        : nullptr;
+    std::lock_guard<decltype(m_lock_ring_rx)> guard(m_lock_ring_rx);
+    auto &dispatch = m_steering_ipv4.m_flow_tcp_map;
+    int worker = -1;
+    unsigned workers = 1, partitions = 1;
+#if defined(DEFINED_ENVOY) || defined(DEFINED_NGINX)
+    if (g_p_app && g_p_app->type == APP_ENVOY && g_p_app->get_worker_id() >= 0) {
+        worker = g_p_app->get_worker_id();
+        workers = g_p_app->workers_num;
+        partitions = g_p_app->workers_pow2;
+    }
+#endif
+    const auto bound_port = ntohs(bound.get_in_port());
+    auto install = [&](const l4_rx_interface &iface, uint16_t port, bool additional,
+                       const std::vector<const transparent_bind_plan_entry *> &entries) {
+        const ip_address &address = additional ? ip_address::any_addr() : iface.m_local;
+        flow_tuple_with_local_if logical(address, htons(port), ip_address::any_addr(), 0, PROTO_TCP,
+                                         AF_INET, iface.m_local);
+        flow_spec_4t_key_ipv4 key(address, ip_address::any_addr(), htons(port), 0);
+        auto pos = dispatch.find(key);
+        if (pos == dispatch.end()) {
+            std::unique_ptr<rfs_tcp_shared> pending(
+                new rfs_tcp_shared(&logical, this, nullptr, FLOW_TAG_MASK));
+            pos = dispatch.emplace(key, nullptr).first;
+            pos->second = pending.release();
+        }
+        auto *listener = dynamic_cast<rfs_tcp_shared *>(pos->second);
+        if (!listener) {
+            return false;
+        }
+        auto &regs = listener->m_registrations;
+        const size_t before = regs.size();
+        bool ok = true;
+        try {
+            attached.reserve(attached.size() + 1);
+            regs.reserve(before + entries.size() * ((partitions + workers - 1) / workers));
+            for (const auto *entry : entries) {
+                ip_address network(entry->m_dst_network);
+                sock_addr destination(AF_INET, &network, htons(port));
+                l4_rule_scope scope;
+                scope.m_source = entry->m_src_network;
+                scope.m_source_prefix = entry->m_src_prefix;
+                scope.m_destination_prefix = entry->m_dst_prefix;
+                scope.m_worker_mask = (partitions - 1) * 2;
+                scope.m_priority = additional ? (port ? l4_shared_fixed_port : l4_shared_all_ports)
+                                              : l4_shared_local;
+                for (unsigned part = worker < 0 ? 0U : static_cast<unsigned>(worker);
+                     part < partitions; part += workers) {
+                    scope.m_worker_value = part * 2;
+                    if (std::any_of(regs.begin(), regs.end(), [&](const tcp_syn_admission &r) {
+                            return r.m_listener == sink && r.m_local_if == iface.m_local &&
+                                r.m_scope == scope && r.m_destination == destination;
+                        })) {
+                        continue;
+                    }
+                    counter_and_ibv_flows *physical = nullptr;
+                    if (!acquire_listener_match(*listener, bound, scope, destination, physical)) {
+                        ok = false;
+                        break;
+                    }
+                    regs.push_back({this, sink, scope, destination, iface.m_local,
+                                    next_registration_id(), worker, additional});
+                    m_active_registration_ids.insert(regs.back().m_registration);
+                    if (additional) {
+                        g_tuning_report_counters.m_transparent_registrations.fetch_add(
+                            1, std::memory_order_relaxed);
+                        const auto *queue = static_cast<ring_simple *>(this)->get_hw_rx_queue();
+                        vlog_printf(VLOG_DEBUG,
+                                    "capture-filter listener_fd=%d port=%u worker=%d rx_queue=%p "
+                                    "registration=%lu ifindex=%d\n",
+                                    sink->get_fd(), port, worker, queue, regs.back().m_registration,
+                                    get_if_index());
+                        if (physical->counter == 1) {
+                            g_tuning_report_counters.m_transparent_rules_installed.fetch_add(
+                                1, std::memory_order_relaxed);
+                            vlog_printf(VLOG_DEBUG,
+                                        "capture-hardware rule=%p port=%u worker=%d rx_queue=%p "
+                                        "src_port_mask=%u src_port_value=%u priority=%u\n",
+                                        physical->rfs_rule_holder, port, worker, queue,
+                                        scope.m_worker_mask, scope.m_worker_value,
+                                        scope.m_priority);
+                        }
+                        vlog_printf(VLOG_DEBUG,
+                                    "tcp-filter-acquire rule=%p priority=%u references=%d\n",
+                                    physical->rfs_rule_holder, scope.m_priority, physical->counter);
+                    }
+                }
+                if (!ok) {
+                    break;
+                }
+            }
+        } catch (const std::bad_alloc &) {
+            ok = false;
+        }
+        if (ok) {
+            attached.push_back(logical);
+        } else {
+            while (regs.size() > before) {
+                const auto &r = regs.back();
+                withdraw_tcp_registration(r);
+                regs.pop_back();
+            }
+            if (regs.empty()) {
+                dispatch.erase(pos);
+                delete listener;
+            }
+        }
+        return ok;
+    };
+    try {
+        for (const auto &iface : interfaces) {
+            transparent_bind_plan_entry bind;
+            bind.m_dst_network = iface.m_local.get_in_addr();
+            bind.m_dst_prefix = 32;
+            if (!install(iface, bound_port, false, {&bind})) {
+                local_ok = false;
+                return false;
+            }
+        }
+    } catch (const std::bad_alloc &) {
+        local_ok = false;
+        return false;
+    }
+    try {
+        for (const auto &iface : interfaces) {
+            if (plan && iface.m_bind_additional) {
+                std::map<uint16_t, std::vector<const transparent_bind_plan_entry *>> groups;
+                for (const auto &target_listener : plan->m_listeners) {
+                    for (const auto &entry : target_listener.m_entries) {
+                        uint16_t port;
+                        if ((entry.m_ifname == "*" || entry.m_ifname == iface.m_name) &&
+                            plan->match_wire_port(target_listener, entry,
+                                                  bound.get_ip_addr().get_in_addr(), bound_port,
+                                                  port)) {
+                            groups[port].push_back(&entry);
+                        }
+                    }
+                }
+                for (const auto &group : groups) {
+                    if (!install(iface, group.first, true, group.second)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+    return true;
+}
+
+bool ring_slave::dispatch_tcp_listener(mem_buf_desc_t *packet, void *ready)
+{
+    auto &map = m_steering_ipv4.m_flow_tcp_map;
+    const auto &dst = packet->rx.dst;
+    const sock_addr candidates[] = {dst,
+                                    sock_addr(AF_INET, &ip_address::any_addr(), dst.get_in_port()),
+                                    sock_addr(AF_INET, &ip_address::any_addr(), 0)};
+    bool additional_lookup = false;
+    for (const auto &candidate : candidates) {
+        auto it = map.find(flow_spec_4t_key_ipv4(candidate, sock_addr()));
+        if (it == map.end()) {
+            continue;
+        }
+        auto *listener = dynamic_cast<rfs_tcp_shared *>(it->second);
+        if (!listener) {
+            return it->second->rx_dispatch_packet(packet, ready);
+        }
+        additional_lookup |= candidate.get_ip_addr().is_anyaddr();
+        size_t next = 0;
+        const tcp_syn_admission *registration = listener->select_next(packet, next);
+        if (!registration) {
+            continue;
+        }
+        packet->reset_ref_count();
+        do {
+            // Copy the registration before the callback can change the listener list.
+            const tcp_syn_admission admission = *registration;
+            if (admission.m_listener->rx_input_cb(packet, ready, &admission)) {
+                return true;
+            }
+            // A full listener declines the SYN before taking a reference or entering TCP.
+            registration = listener->select_next(packet, next);
+        } while (registration);
+        // This key matched. Do not send the SYN to a lower priority rule.
+        return false;
+    }
+    if (additional_lookup) {
+        ++m_p_ring_stat->n_rx_transparent_software_misses;
+    }
+    return false;
+}
+
+// The caller holds the receive lock. Registration IDs distinguish a replacement
+// listener even if its socket or dispatch entry reuses the same address.
+bool ring_slave::has_tcp_registration(uint64_t registration) const
+{
+    return m_active_registration_ids.count(registration) != 0;
+}
+
+bool ring_slave::attach_tcp_pending(flow_tuple &flow, sockinfo_tcp *child,
+                                    const tcp_syn_admission &admission)
+{
+    std::lock_guard<decltype(m_lock_ring_rx)> guard(m_lock_ring_rx);
+    auto &map = m_steering_ipv4.m_flow_tcp_map;
+    flow_spec_4t_key_ipv4 exact(flow.get_dst_ip(), flow.get_src_ip(), flow.get_dst_port(),
+                                flow.get_src_port());
+    if (map.count(exact)) {
+        admission.log_pending_attach_failure(flow, child->get_fd(), "exact-flow-exists");
+        return false;
+    }
+    if (!has_tcp_registration(admission.m_registration)) {
+        admission.log_pending_attach_failure(flow, child->get_fd(),
+                                             "listener-registration-missing");
+        return false;
+    }
+    auto &match = m_tcp_dst_port_attach_map.at(admission.m_scope).at(admission.m_destination);
+    const char *allocation_failure = "child-dispatch-allocation";
+    try {
+        std::unique_ptr<rfs_tcp_conn_gro> child_rfs(
+            new rfs_tcp_conn_gro(flow, match, admission, child));
+        vlog_printf(VLOG_DEBUG, "tcp-filter-acquire rule=%p priority=%u references=%d\n",
+                    match.m_rule.rfs_rule_holder, admission.m_scope.m_priority,
+                    match.m_rule.counter);
+        // A failed insertion destroys child_rfs, balancing the same hardware reference.
+        allocation_failure = "ring-flow-map-allocation";
+        auto inserted = map.emplace(exact, nullptr);
+        if (!inserted.second) {
+            admission.log_pending_attach_failure(flow, child->get_fd(), "exact-flow-exists");
+            return false;
+        }
+        inserted.first->second = child_rfs.release();
+    } catch (const std::bad_alloc &) {
+        admission.log_pending_attach_failure(flow, child->get_fd(), allocation_failure);
+        return false;
+    }
+    if (admission.m_additional) {
+        ++m_p_ring_stat->n_rx_transparent_admissions;
+    }
+    return true;
+}
+
+bool ring_slave::promote_tcp_child(flow_tuple &flow, sockinfo_tcp *child)
+{
+    std::lock_guard<decltype(m_lock_ring_rx)> guard(m_lock_ring_rx);
+    auto &map = m_steering_ipv4.m_flow_tcp_map;
+    auto it = map.find(flow_spec_4t_key_ipv4(flow.get_dst_ip(), flow.get_src_ip(),
+                                             flow.get_dst_port(), flow.get_src_port()));
+    auto *r = it != map.end() ? dynamic_cast<rfs_tcp_conn_gro *>(it->second) : nullptr;
+    return r && r->get_owner() == child && r->promote();
 }
 
 #ifdef DEFINED_UTLS
