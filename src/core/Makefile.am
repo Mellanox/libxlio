@@ -241,6 +241,7 @@ libxlio_la_SOURCES := \
 	dev/xlio_heap.h \
 	dev/xlio_allocator_heap.h \
 	dev/buffer_pool.h \
+	dev/tx_buffer_cache.h \
 	dev/cq_mgr_rx.h \
 	dev/cq_mgr_rx_inl.h \
 	dev/cq_mgr_rx_regrq.h \

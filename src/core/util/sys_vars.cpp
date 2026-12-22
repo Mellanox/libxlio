@@ -1139,12 +1139,11 @@ void mce_sys_var::get_env_params()
     if ((env_ptr = getenv(SYS_VAR_RING_TX_BUFS_COMPENSATE))) {
         uint32_t value;
         if (string_utils::parse_uint32_decimal(env_ptr, value) && value > 0U &&
-            value <= MCE_MAX_RING_TX_BUFS_COMPENSATE) {
+            value <= MCE_MAX_RING_TX_BUFS_COMPENSATE && is_ilog2(value)) {
             ring_tx_bufs_compensate = value;
         } else {
             vlog_printf(VLOG_WARNING,
-                        "%s=%s must be an unsigned decimal integer in [1, %u]. "
-                        "Using default [%u].\n",
+                        "%s=%s must be a power of two in [1, %u]. Using default [%u].\n",
                         SYS_VAR_RING_TX_BUFS_COMPENSATE, env_ptr, MCE_MAX_RING_TX_BUFS_COMPENSATE,
                         MCE_DEFAULT_RING_TX_BUFS_COMPENSATE);
             ring_tx_bufs_compensate = MCE_DEFAULT_RING_TX_BUFS_COMPENSATE;

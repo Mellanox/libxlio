@@ -439,6 +439,17 @@ def _format_type_line(info: TypeInfo) -> str:
     return _format_general_type(info)
 
 
+def _power_of_two_constraint(info: TypeInfo) -> str:
+    """Mention zero only when the integer range permits it."""
+    if not info.is_power_of_2:
+        return ""
+    integer = _find_variant(info.variants, "integer")
+    suffix = " \u2014 must be a power of 2"
+    if integer and integer.minimum is not None and integer.minimum > 0:
+        return suffix
+    return suffix + ", or 0"
+
+
 def _format_memory_size_type(info: TypeInfo) -> str | None:
     """Format a memory-size type (integer bytes | string with suffix).
 
@@ -459,9 +470,7 @@ def _format_memory_size_type(info: TypeInfo) -> str | None:
         f"> **Type:** integer (bytes{extra}) "
         f"or string with size suffix (B, KB, MB, GB)"
     )
-    if info.is_power_of_2:
-        line += " \u2014 must be a power of 2, or 0"
-    return line + "\n\n"
+    return line + _power_of_two_constraint(info) + "\n\n"
 
 
 def _format_paired_enum_type(variants: list[TypeVariant]) -> str | None:
@@ -511,9 +520,7 @@ def _format_general_type(info: TypeInfo) -> str:
             type_parts.append(v.type)
 
     line = f"> **Type:** {' | '.join(type_parts)}"
-    if info.is_power_of_2:
-        line += " \u2014 must be a power of 2, or 0"
-    return line + "\n\n"
+    return line + _power_of_two_constraint(info) + "\n\n"
 
 
 def _find_variant(

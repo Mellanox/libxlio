@@ -187,7 +187,7 @@ public:
     uint32_t tx_prefetch_bytes;
     uint32_t tx_bufs_batch_udp;
     uint32_t tx_bufs_batch_tcp;
-    // The JSON schema and legacy environment parser require a TX refill size of at least 1.
+    // Both configuration paths require a positive power of two for the TX batch size.
     uint32_t ring_tx_bufs_compensate;
     uint32_t ring_tx_bufs_reuse_factor;
     uint32_t tx_segs_batch_tcp;
@@ -591,7 +591,7 @@ extern const mce_sys_var &safe_mce_sys();
 #define MCE_DEFAULT_TX_SEGS_POOL_BATCH_TCP    (16384)
 #define MCE_DEFAULT_TX_NUM_SGE                (4)
 #define MCE_DEFAULT_RING_TX_BUFS_COMPENSATE   (256U)
-#define MCE_MAX_RING_TX_BUFS_COMPENSATE       (UINT32_MAX / 2U)
+#define MCE_MAX_RING_TX_BUFS_COMPENSATE       (1U << 30)
 #define MCE_DEFAULT_RING_TX_BUFS_REUSE_FACTOR (0U)
 
 #define MCE_DEFAULT_STRQ                            (option_3::ON)

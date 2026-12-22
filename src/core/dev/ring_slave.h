@@ -12,6 +12,7 @@
 #include <memory>
 #include <unordered_set>
 #include "dev/net_device_table_mgr.h"
+#include "dev/tx_buffer_cache.h"
 #include "util/sock_addr.h"
 
 class rfs;
@@ -363,7 +364,7 @@ public:
                                            bool tx_skip_poll = false) override = 0;
 
 protected:
-    bool request_more_tx_buffers(pbuf_type type, uint32_t count, uint32_t lkey);
+    uint32_t request_more_tx_buffers(pbuf_type type, uint32_t count, uint32_t lkey);
     void flow_del_all_rfs();
 
     steering_handler<flow_spec_4t_key_ipv4, flow_spec_2t_key_ipv4, iphdr> m_steering_ipv4;
@@ -412,8 +413,8 @@ protected:
     multilock m_lock_ring_rx;
     mutable multilock m_lock_ring_tx;
 
-    descq_t m_tx_pool;
-    descq_t m_zc_pool;
+    tx_buffer_cache m_tx_pool;
+    tx_buffer_cache m_zc_pool;
     transport_type_t m_transport_type; /* transport ETH/IB */
     std::unique_ptr<ring_stats_t> m_p_ring_stat;
 
@@ -430,7 +431,7 @@ protected:
 private:
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
-    uint8_t padding[50] = {};
+    uint8_t padding[18] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");

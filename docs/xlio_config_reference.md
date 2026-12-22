@@ -848,7 +848,7 @@ or fewer large packets that span multiple strides.
 
 ### `hardware_features.striding_rq.stride_size`
 
-> **Type:** integer (range: 64 to 8192) — must be a power of 2, or 0
+> **Type:** integer (range: 64 to 8192) — must be a power of 2
 >
 > **Maps to:** `XLIO_STRQ_STRIDE_SIZE_BYTES`
 
@@ -882,7 +882,7 @@ Match `stride_size` to typical packet size to minimize both waste and stride cou
 
 ### `hardware_features.striding_rq.strides_num`
 
-> **Type:** integer (range: 512 to 65536) — must be a power of 2, or 0
+> **Type:** integer (range: 512 to 65536) — must be a power of 2
 >
 > **Maps to:** `XLIO_STRQ_NUM_STRIDES`
 
@@ -3542,13 +3542,13 @@ requests, and raised to at least
 
 ### `performance.rings.tx.ring_tx_bufs_compensate`
 
-> **Type:** integer (range: 1 to 2147483647)
+> **Type:** integer (range: 1 to 1073741824) — must be a power of 2
 >
 > **Maps to:** `XLIO_RING_TX_BUFS_COMPENSATE`
 
-Batch size for fetching buffers from a global pool into a ring cache. Applies independently to copied TX buffers and zero-copy descriptors.
+The batch size must be a power of two from 1 through 1073741824. It applies to both copied TX buffers and zero-copy descriptors.
 
-When a cache cannot satisfy a request for X buffers, the ring fetches max(this value, X) additional buffers, rounded up to a multiple of this value. The full request is used, not just the shortage. This value also controls the initial copied-TX cache population and the minimum ring-owned count for returning buffers (twice this value).
+If a cache cannot supply X buffers, the ring fetches X additional buffers rounded up to a complete batch. Rounding applies to the full request. This value also controls the initial copied-TX cache population and the minimum ring-owned count for returning buffers (twice this value).
 
 Returns to the global pool require more than half of the ring-owned buffers to be free and, if enabled, the [`ring_tx_bufs_reuse_factor`](#performanceringstxring_tx_bufs_reuse_factor) condition to pass. The ring rounds half of the free count down to a whole number of batches. It retains the buffers if no complete batch can be returned.
 

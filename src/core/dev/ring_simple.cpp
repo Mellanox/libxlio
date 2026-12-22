@@ -60,10 +60,11 @@ inline void ring_simple::send_status_handler(int ret, xlio_ibv_send_wr *p_send_w
 ring_simple::ring_simple(int if_index, ring *parent, bool use_locks)
     : ring_slave(if_index, parent, use_locks)
     , m_lock_ring_tx_buf_wait("ring:lock_tx_buf_wait")
-    , m_tx_bufs_compensate(safe_mce_sys().ring_tx_bufs_compensate)
+    , m_tx_batch_size(safe_mce_sys().ring_tx_bufs_compensate)
     , m_tx_bufs_reuse_factor(safe_mce_sys().ring_tx_bufs_reuse_factor)
     , m_gro_mgr(safe_mce_sys().gro_streams_max, MAX_GRO_BUFS)
 {
+    assert(m_tx_batch_size > 0U && is_ilog2(m_tx_batch_size));
     net_device_val *p_ndev = g_p_net_device_table_mgr->get_net_device_val(m_parent->get_if_index());
     BULLSEYE_EXCLUDE_BLOCK_START
     if (!p_ndev) {
@@ -164,16 +165,13 @@ ring_simple::~ring_simple()
 
     delete[] m_p_n_rx_channel_fds;
 
-    ring_logdbg("Tx buffer poll: free count = %lu, sender_has = %u, total = %d, %s (%lu)",
-                m_tx_pool.size() + m_zc_pool.size(), m_missing_buf_ref_count,
-                m_tx_num_bufs + m_zc_num_bufs,
-                ((m_tx_num_bufs + m_zc_num_bufs - m_tx_pool.size() - m_zc_pool.size() -
-                  m_missing_buf_ref_count)
-                     ? "bad accounting!!"
-                     : "good accounting"),
-                (m_tx_num_bufs + m_zc_num_bufs - m_tx_pool.size() - m_zc_pool.size() -
-                 m_missing_buf_ref_count));
-    ring_logdbg("Rx buffer pool: %lu free global buffers available", m_tx_pool.size());
+#if (MAX_DEFINED_LOG_LEVEL >= DEFINED_VLOG_DEBUG)
+    const size_t cached = m_tx_pool.buffers.size() + m_zc_pool.buffers.size();
+    const size_t owned = static_cast<size_t>(m_tx_pool.owned) + m_zc_pool.owned;
+    ring_logdbg("Tx buffer pool: free count = %zu, sender_has = %u, total = %zu, %s", cached,
+                m_missing_buf_ref_count, owned,
+                owned == cached + m_missing_buf_ref_count ? "good accounting" : "bad accounting");
+#endif
 
     // Release verbs resources
     if (m_p_tx_comp_event_channel) {
@@ -364,7 +362,7 @@ void ring_simple::create_resources()
     m_p_cq_mgr_rx = m_hqrx->get_rx_cq_mgr();
     m_p_cq_mgr_tx = m_hqtx->get_tx_cq_mgr();
 
-    init_tx_buffers(m_tx_bufs_compensate);
+    init_tx_buffers(m_tx_batch_size);
 
     if (safe_mce_sys().cq_moderation_enable) {
         modify_cq_moderation(safe_mce_sys().cq_moderation_period_usec,
@@ -761,8 +759,6 @@ bool ring_simple::is_available_qp_wr(bool b_block, unsigned credits)
 void ring_simple::init_tx_buffers(uint32_t count)
 {
     request_more_tx_buffers(PBUF_RAM, count, m_tx_lkey);
-    m_tx_num_bufs = m_tx_pool.size();
-    m_p_ring_stat->n_tx_num_bufs = m_tx_num_bufs;
 }
 
 void ring_simple::inc_cq_moderation_stats()
@@ -770,87 +766,26 @@ void ring_simple::inc_cq_moderation_stats()
     ++m_cq_moderation_info.packets;
 }
 
-// Called under m_lock_ring_tx. Return exactly n_num_mem_bufs from the matching
-// ring cache, refilling it from the global pool if needed. A refill may be rounded
-// up to whole global batches, so ring ownership tracks the actual cache-size delta.
-// Only buffers handed to the caller contribute to the cache-allocation counter.
+// Under the ring TX lock, refill for the full request on a miss. The global
+// pool rounds the transfer up. Leave any extra descriptors in this cache.
 mem_buf_desc_t *ring_simple::get_tx_buffers(pbuf_type type, uint32_t n_num_mem_bufs)
 {
-    mem_buf_desc_t *head = nullptr;
-    mem_buf_desc_t **next;
-    descq_t &pool = type == PBUF_ZEROCOPY ? m_zc_pool : m_tx_pool;
-    uint64_t &allocated = type == PBUF_ZEROCOPY ? m_zc_pool_allocated : m_tx_pool_allocated;
-
-    if (unlikely(pool.size() < n_num_mem_bufs)) {
-        uint32_t count = std::max(m_tx_bufs_compensate, n_num_mem_bufs);
-        const size_t previous_size = pool.size();
-        if (request_more_tx_buffers(type, count, m_tx_lkey)) {
-            // Count every descriptor fetched, including any rounding surplus that
-            // stays cached after this request is satisfied.
-            count = pool.size() - previous_size;
-            /*
-             * TODO Unify request_more_tx_buffers so ring_slave
-             * keeps number of buffers instead of reinventing it in
-             * ring_simple.
-             */
-            if (type == PBUF_ZEROCOPY) {
-                m_zc_num_bufs += count;
-                m_p_ring_stat->n_zc_num_bufs = m_zc_num_bufs;
-            } else {
-                m_tx_num_bufs += count;
-                m_p_ring_stat->n_tx_num_bufs = m_tx_num_bufs;
-            }
-        }
-
-        if (unlikely(pool.size() < n_num_mem_bufs)) {
-            return nullptr;
-        }
+    tx_buffer_cache &cache = type == PBUF_ZEROCOPY ? m_zc_pool : m_tx_pool;
+    if (unlikely(cache.buffers.size() < n_num_mem_bufs) &&
+        !request_more_tx_buffers(type, n_num_mem_bufs, m_tx_lkey)) {
+        return nullptr;
     }
 
-    allocated += n_num_mem_bufs;
-    for (next = &head; n_num_mem_bufs > 0; --n_num_mem_bufs) {
-        mem_buf_desc_t *pdesc = pool.get_and_pop_back();
-        // We track number of elements in the list, so this check is to silent static analyzers.
-        if (likely(pdesc)) {
-            assert(pdesc->lwip_pbuf.type == type);
-            pdesc->lwip_pbuf.ref = 1;
-            *next = pdesc;
-            next = &pdesc->p_next_desc;
-        }
-    }
-    *next = nullptr;
-
-    return head;
+    return cache.allocate(type, n_num_mem_bufs);
 }
 
+// Each cache uses its own allocation history and ownership statistic.
 void ring_simple::return_to_global_pool()
 {
-    // Keep the common path cheap. Calculate the whole-batch return only after
-    // the cache and ownership thresholds are met.
-    auto return_count = [this](uint32_t cached, uint32_t owned, uint64_t allocated) -> uint32_t {
-        if (cached <= owned / 2U || owned < m_tx_bufs_compensate * 2U) {
-            return 0;
-        }
-        const uint32_t count = cached / 2U / m_tx_bufs_compensate * m_tx_bufs_compensate;
-        return !m_tx_bufs_reuse_factor || allocated / m_tx_bufs_reuse_factor >= count ? count : 0;
-    };
-
-    const uint32_t tx_return_bufs =
-        return_count(m_tx_pool.size(), m_tx_num_bufs, m_tx_pool_allocated);
-    if (unlikely(tx_return_bufs)) {
-        m_tx_num_bufs -= tx_return_bufs;
-        m_p_ring_stat->n_tx_num_bufs = m_tx_num_bufs;
-        g_buffer_pool_tx->put_clean_buffers_thread_safe(&m_tx_pool, tx_return_bufs);
-        m_tx_pool_allocated = 0U;
-    }
-    const uint32_t zc_return_bufs =
-        return_count(m_zc_pool.size(), m_zc_num_bufs, m_zc_pool_allocated);
-    if (unlikely(zc_return_bufs)) {
-        m_zc_num_bufs -= zc_return_bufs;
-        m_p_ring_stat->n_zc_num_bufs = m_zc_num_bufs;
-        g_buffer_pool_zc->put_clean_buffers_thread_safe(&m_zc_pool, zc_return_bufs);
-        m_zc_pool_allocated = 0U;
-    }
+    m_tx_pool.return_excess(*g_buffer_pool_tx, m_tx_bufs_reuse_factor,
+                            m_p_ring_stat->n_tx_num_bufs);
+    m_zc_pool.return_excess(*g_buffer_pool_zc, m_tx_bufs_reuse_factor,
+                            m_p_ring_stat->n_zc_num_bufs);
 }
 
 void ring_simple::return_tx_pool_to_global_pool()
@@ -874,7 +809,8 @@ int ring_simple::put_tx_buffer_helper(mem_buf_desc_t *buff)
     }
 
     if (buff->lwip_pbuf.ref == 0) {
-        descq_t &pool = buff->lwip_pbuf.type == PBUF_ZEROCOPY ? m_zc_pool : m_tx_pool;
+        descq_t &pool =
+            buff->lwip_pbuf.type == PBUF_ZEROCOPY ? m_zc_pool.buffers : m_tx_pool.buffers;
         buff->p_next_desc = nullptr;
 
         // Workaround for RM#4917604:
