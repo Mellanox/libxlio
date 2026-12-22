@@ -96,9 +96,11 @@ runs_on_dockers:
      arch: 'x86_64',
      name: 'xlio_static.csbuild',
      uri: '$arch/$name',
-     tag: '20261204',
+     tag: '20261222',
      build_args: '--no-cache --target static',
-     category: 'tool'
+     category: 'tool',
+     limits: '{memory: 16Gi, cpu: 8000m}',
+     requests: '{memory: 16Gi, cpu: 8000m}'
     }
 # tests
   - {
