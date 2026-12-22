@@ -1,0 +1,18 @@
+{
+    "core": {
+        "syscall": {
+            "deferred_close": true
+        }
+    },
+    "acceleration_control": {
+        "rules": [
+            {
+                "id": "*",
+                "name": "*",
+                "actions": [
+                    "use os tcp_server @CLIENT_IP@:*"
+                ]
+            }
+        ]
+    }
+}

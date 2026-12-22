@@ -93,6 +93,7 @@ gtest_SOURCES = \
 	common/base.cc \
 	\
 	sock/sock_base.cc \
+	sock/sock_fd_ownership.cc \
 	sock/sock_socket.cc \
 	\
 	mix/app_registry.cc \
