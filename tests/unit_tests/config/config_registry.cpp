@@ -370,6 +370,17 @@ TEST(config, parse_uint32_decimal_is_strict_and_overflow_safe)
     }
 }
 
+TEST(config, ring_tx_bufs_compensate_rejects_zero)
+{
+    conf_file_writer json_config(
+        R"({"performance":{"rings":{"tx":{"ring_tx_bufs_compensate":0}}}})");
+    std::queue<std::unique_ptr<loader>> loaders;
+    loaders.push(std::make_unique<json_loader>(json_config.get()));
+    auto descriptor = json_descriptor_provider().load_descriptors();
+
+    EXPECT_THROW(config_registry(std::move(loaders), std::move(descriptor)), xlio_exception);
+}
+
 TEST(config, config_registry_pattern_transformer_applied)
 {
     conf_file_writer json_config(

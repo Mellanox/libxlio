@@ -5,6 +5,7 @@
  */
 
 #include <mutex>
+#include <vector>
 #include "buffer_pool.h"
 
 #include <stdlib.h>
@@ -38,7 +39,7 @@ buffer_pool *g_buffer_pool_tx = nullptr;
 // These buffer descriptors do not actually own a buffer.
 buffer_pool *g_buffer_pool_zc = nullptr;
 
-// inlining a function only help in case it come before using it...
+// Return one descriptor under the pool lock or during construction.
 inline void buffer_pool::put_buffer_helper(mem_buf_desc_t *buff)
 {
 #if VLIST_DEBUG
@@ -55,18 +56,40 @@ inline void buffer_pool::put_buffer_helper(mem_buf_desc_t *buff)
         }
     }
 
-    buff->p_next_desc = m_p_head;
+    buff->p_next_desc = m_partial_head;
     assert(buff->lwip_pbuf.type != PBUF_ZEROCOPY || this == g_buffer_pool_zc ||
            g_buffer_pool_zc == NULL);
     free_lwip_pbuf(&buff->lwip_pbuf);
-    m_p_head = buff;
+    buff->p_prev_desc = nullptr;
+    if ((m_n_buffers + 1U) % m_batch_size) {
+        m_partial_head = buff;
+    } else {
+        buff->p_prev_desc = m_p_head;
+        m_p_head = buff;
+        m_partial_head = nullptr;
+    }
     m_n_buffers++;
     m_p_bpool_stat->n_buffer_pool_size++;
 }
 
+// The caller checks that the rounded count fits before calling this function.
+static size_t round_up_to_batch(size_t count, size_t batch_size)
+{
+    const size_t remainder = count % batch_size;
+    return remainder ? count + (batch_size - remainder) : count;
+}
+
+// Limit growth to complete batches that fit both allocations and the pool counter.
+// The allocator can supply extra space. Apply the same limit to that space.
 bool buffer_pool::expand(size_t count)
 {
-    mem_buf_desc_t *desc;
+    size_t limit = std::min(SIZE_MAX - m_n_buffers_created,
+                            SIZE_MAX / std::max(m_buf_size, sizeof(mem_buf_desc_t)));
+    limit -= limit % m_batch_size;
+    if (count > limit) {
+        return false;
+    }
+    count = round_up_to_batch(count, m_batch_size);
     size_t size = m_buf_size * count;
     uint8_t *data_ptr = nullptr;
     uint8_t *desc_ptr;
@@ -74,13 +97,13 @@ bool buffer_pool::expand(size_t count)
     __log_info_dbg("Expanding %s%s pool", m_buf_size ? "" : "zcopy ",
                    m_p_bpool_stat->is_rx ? "Rx" : "Tx");
 
-    if (size && m_buf_size) {
+    if (size) {
         data_ptr = (uint8_t *)m_allocator_data.alloc(size);
         if (!data_ptr) {
             return false;
         }
         // Allocator can allocate more than requested.
-        count = size / m_buf_size;
+        count = std::min(size / m_buf_size, limit);
     }
 
     size = count * sizeof(mem_buf_desc_t);
@@ -90,12 +113,14 @@ bool buffer_pool::expand(size_t count)
     }
     if (!data_ptr) {
         // Utilize all allocated memory for zerocopy descriptors.
-        count = size / sizeof(mem_buf_desc_t);
+        count = std::min(size / sizeof(mem_buf_desc_t), limit);
     }
+
+    count -= count % m_batch_size;
 
     for (size_t i = 0; i < count; ++i) {
         pbuf_type type = (m_buf_size == 0 && m_p_bpool_stat->is_tx) ? PBUF_ZEROCOPY : PBUF_RAM;
-        desc = new (desc_ptr) mem_buf_desc_t(data_ptr, m_buf_size, type);
+        mem_buf_desc_t *desc = new (desc_ptr) mem_buf_desc_t(data_ptr, m_buf_size, type);
         put_buffer_helper(desc);
         desc_ptr += sizeof(mem_buf_desc_t);
         if (data_ptr) {
@@ -122,17 +147,22 @@ void buffer_pool::free_tx_lwip_pbuf_custom(struct pbuf *p_buff)
     pool->put_buffers_thread_safe((mem_buf_desc_t *)p_buff);
 }
 
-buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_func,
-                         free_t free_func)
+// Copy the heap handles and initialize the local counters and free list.
+// TX and zero-copy pools use the configured batch size. RX pools use exact counts.
+// The caller cannot access the pool during construction. Expansion needs no lock.
+// The zero-copy pool starts empty and expands on its first buffer request.
+buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size,
+                         const xlio_allocator_heap &data_allocator,
+                         const xlio_allocator_heap &metadata_allocator)
     : m_lock("buffer_pool")
     , m_buf_size((buf_size + MCE_ALIGNMENT) & (~MCE_ALIGNMENT))
     , m_n_buffers(0)
     , m_n_buffers_created(0)
     , m_p_head(nullptr)
+    , m_batch_size(type == BUFFER_POOL_TX ? safe_mce_sys().ring_tx_bufs_compensate : 1U)
     , m_b_degraded(false)
-    , m_allocator_data(m_buf_size ? xlio_allocator_heap(alloc_func, free_func, true)
-                                  : xlio_allocator_heap(false))
-    , m_allocator_metadata(false)
+    , m_allocator_data(data_allocator)
+    , m_allocator_metadata(metadata_allocator)
 {
     size_t initial_pool_size;
 
@@ -140,7 +170,6 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     memset(m_p_bpool_stat, 0, sizeof(*m_p_bpool_stat));
     m_p_bpool_stat->is_rx = type == BUFFER_POOL_RX;
     m_p_bpool_stat->is_tx = type == BUFFER_POOL_TX;
-    xlio_stats_instance_create_bpool_block(m_p_bpool_stat);
 
     if (type == BUFFER_POOL_RX) {
         m_compensation_level =
@@ -165,10 +194,11 @@ buffer_pool::buffer_pool(buffer_pool_type type, size_t buf_size, alloc_t alloc_f
     print_val_tbl();
 }
 
+// Report outstanding descriptors. The heap registry owns the backing memory.
+// The caller must remove statistics publication before the destructor runs.
 buffer_pool::~buffer_pool()
 {
     __log_info_dbg("count %lu, missing %lu", m_n_buffers, m_n_buffers_created - m_n_buffers);
-    xlio_stats_instance_remove_bpool_block(m_p_bpool_stat);
 }
 
 void buffer_pool::register_memory(ib_ctx_handler *p_ib_ctx_h)
@@ -223,16 +253,31 @@ void buffer_pool::print_full_report(vlog_levels_t log_level, bool print_only_cri
     }
 }
 
+// Detach complete batches under the lock. Initialize the detached descriptors
+// after unlocking. The caller exclusively owns pDeque throughout the refill.
 bool buffer_pool::get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owner, size_t count,
                                           uint32_t lkey)
 {
-    std::lock_guard<decltype(m_lock)> lock(m_lock);
+    // Acquire the lock explicitly for Coverity. Constructor acquisition causes
+    // a false warning about uninitialized unique_lock state at unlock().
+    std::unique_lock<decltype(m_lock)> lock(m_lock, std::defer_lock);
+    lock.lock();
 
-    mem_buf_desc_t *head;
+    // Ring counters must be able to represent the complete refill.
+    if (unlikely(count > UINT32_MAX - UINT32_MAX % m_batch_size)) {
+        m_p_bpool_stat->n_buffer_pool_no_bufs++;
+        return false;
+    }
+    if (!count) {
+        return true;
+    }
+    count = round_up_to_batch(count, m_batch_size);
 
     __log_info_funcall("requested %lu, present %lu, created %lu", count, m_n_buffers,
                        m_n_buffers_created);
 
+    // Test the rounded count: the short remainder stays in the global pool.
+    // Expansion, when needed, still runs under m_lock.
     if (unlikely(m_n_buffers < count) && !m_b_degraded) {
         bool result = expand(std::max<size_t>(m_compensation_level, count));
         m_b_degraded = !result;
@@ -247,23 +292,32 @@ bool buffer_pool::get_buffers_thread_safe(descq_t &pDeque, ring_slave *desc_owne
         return false;
     }
 
-    // pop buffers from the list
     m_n_buffers -= count;
     m_p_bpool_stat->n_buffer_pool_size -= count;
-    while (count-- > 0) {
-        // Remove from list
-        head = m_p_head;
-        m_p_head = m_p_head->p_next_desc;
-        head->p_next_desc = nullptr;
-
-        // Init
-        head->lkey = lkey;
-        head->p_desc_owner = desc_owner;
-
-        // Push to queue
-        pDeque.push_back(head);
+    // Follow only batch heads under the lock. Detach the last batch
+    // before another thread can fetch the remaining batches.
+    mem_buf_desc_t *batch = m_p_head;
+    mem_buf_desc_t *last = batch;
+    for (size_t i = m_batch_size; i < count; i += m_batch_size) {
+        last = last->p_prev_desc;
     }
+    m_p_head = last->p_prev_desc;
+    last->p_prev_desc = nullptr;
+    lock.unlock();
 
+    while (batch) {
+        mem_buf_desc_t *head = batch;
+        batch = head->p_prev_desc;
+        head->p_prev_desc = nullptr;
+        while (head) {
+            mem_buf_desc_t *next = head->p_next_desc;
+            head->p_next_desc = nullptr;
+            head->lkey = lkey;
+            head->p_desc_owner = desc_owner;
+            pDeque.push_back(head);
+            head = next;
+        }
+    }
     return true;
 }
 
@@ -283,7 +337,9 @@ uint32_t buffer_pool::find_lkey_by_ib_ctx_thread_safe(ib_ctx_handler *p_ib_ctx_h
  * Complexity is O(n)
  * see: http://en.wikipedia.org/wiki/Cycle_detection#Tortoise_and_hare
  */
-bool isCircle(mem_buf_desc_t *pNode)
+using desc_link = mem_buf_desc_t *mem_buf_desc_t::*;
+
+static bool isCircle(mem_buf_desc_t *pNode, desc_link link)
 {
     if (!pNode) {
         return false;
@@ -292,9 +348,9 @@ bool isCircle(mem_buf_desc_t *pNode)
     mem_buf_desc_t *p1 = pNode;
     mem_buf_desc_t *p2 = pNode;
 
-    while (p2->p_next_desc && p2->p_next_desc->p_next_desc) {
-        p1 = p1->p_next_desc;
-        p2 = p2->p_next_desc->p_next_desc;
+    while (p2->*link && (p2->*link)->*link) {
+        p1 = p1->*link;
+        p2 = (p2->*link)->*link;
         if (p1 == p2) {
             return true;
         }
@@ -304,16 +360,11 @@ bool isCircle(mem_buf_desc_t *pNode)
 
 typedef mem_buf_desc_t *Node;
 
-static inline Node f(Node x)
-{
-    // NOTE: after we determined we have a circle, no need to check for nullity
-    return x->p_next_desc;
-}
-
 // full version of Floyd's cycle-finding algorithm
 // see: http://en.wikipedia.org/wiki/Cycle_detection#Tortoise_and_hare
-void Floyd_LogCircleInfo(Node x0)
+static void Floyd_LogCircleInfo(Node x0, desc_link link)
 {
+    auto f = [link](Node node) { return node->*link; };
 
     // The main phase of the algorithm, finding a repetition x_mu = x_2mu
     // The hare moves twice as quickly as the tortoise
@@ -365,12 +416,20 @@ void Floyd_LogCircleInfo(Node x0)
 
 void buffer_pool::buffersPanic()
 {
-    if (isCircle(m_p_head)) {
+    // Check the batch heads first so that a cycle cannot trap the inner-list scan.
+    auto report_cycle = [this](mem_buf_desc_t *head, desc_link link) {
+        if (!isCircle(head, link)) {
+            return false;
+        }
         __log_info_err("Circle was found in buffer_pool");
-
-        // print mu & lambda of circle
-        Floyd_LogCircleInfo(m_p_head);
-    } else {
+        Floyd_LogCircleInfo(head, link);
+        return true;
+    };
+    bool cycle = report_cycle(m_p_head, &mem_buf_desc_t::p_prev_desc);
+    for (mem_buf_desc_t *head = m_p_head; head && !cycle; head = head->p_prev_desc) {
+        cycle = report_cycle(head, &mem_buf_desc_t::p_next_desc);
+    }
+    if (!cycle && !report_cycle(m_partial_head, &mem_buf_desc_t::p_next_desc)) {
         __log_info_info("no circle was found in buffer_pool");
     }
 
@@ -456,6 +515,52 @@ void buffer_pool::put_buffers_thread_safe(descq_t *buffers, size_t count)
 {
     std::lock_guard<decltype(m_lock)> lock(m_lock);
     put_buffers(buffers, count);
+}
+
+// The caller exclusively owns a ring cache of clean, unreferenced descriptors.
+// Build complete batches in one pass. Publish them with one splice under m_lock.
+void buffer_pool::put_clean_buffers_thread_safe(descq_t *buffers, size_t count)
+{
+    assert(m_p_bpool_stat->is_tx);
+    size_t amount = std::min(count, buffers->size());
+    amount -= amount % m_batch_size;
+    if (!amount) {
+        return;
+    }
+
+    mem_buf_desc_t *first = nullptr;
+    mem_buf_desc_t *last = nullptr;
+    for (size_t offset = 0; offset < amount; offset += m_batch_size) {
+        mem_buf_desc_t *head = nullptr;
+        size_t remaining = m_batch_size;
+        do {
+            mem_buf_desc_t *buff = buffers->get_and_pop_back();
+            assert(buff->p_next_desc == nullptr);
+            assert(buff->lwip_pbuf.ref == 0);
+            assert(buff->lwip_pbuf.flags == 0);
+            assert(buff->lwip_pbuf.desc.attr == PBUF_DESC_NONE);
+            assert(buff->m_flags == 0);
+            assert(buff->lwip_pbuf.type != PBUF_ZEROCOPY || this == g_buffer_pool_zc ||
+                   g_buffer_pool_zc == nullptr);
+            buff->p_prev_desc = nullptr;
+            buff->p_next_desc = head;
+            head = buff;
+        } while (--remaining);
+        head->p_prev_desc = first;
+        first = head;
+        if (!last) {
+            last = head;
+        }
+    }
+
+    std::lock_guard<decltype(m_lock)> lock(m_lock);
+    last->p_prev_desc = m_p_head;
+    m_p_head = first;
+    m_n_buffers += amount;
+    m_p_bpool_stat->n_buffer_pool_size += amount;
+    if (unlikely(m_n_buffers > m_n_buffers_created)) {
+        buffersPanic();
+    }
 }
 
 void buffer_pool::put_buffers_after_deref_thread_safe(descq_t *pDeque)
