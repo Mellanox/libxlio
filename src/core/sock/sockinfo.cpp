@@ -137,7 +137,12 @@ sockinfo::~sockinfo()
         sock_stats::instance().return_stats_obj(m_p_socket_stats);
     }
 
-    bool toclose = (safe_mce_sys().deferred_close || is_xlio_socket()) && m_fd >= 0;
+    // In run-to-completion mode, close m_fd only if this object owns it: after a deferred app
+    // close(), or for an Ultra API socket. Otherwise the fd may belong to the app or a new file.
+    // With deferred close, worker threads mode closes m_fd on every deletion path.
+    const bool worker_deferred_close =
+        safe_mce_sys().deferred_close && safe_mce_sys().is_threads_mode();
+    bool toclose = (m_fd_close_deferred || is_xlio_socket() || worker_deferred_close) && m_fd >= 0;
 
 #if defined(DEFINED_NGINX)
     if (g_p_app->type == APP_NGINX) {

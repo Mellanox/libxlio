@@ -28,7 +28,9 @@ CONFIG_DIR = SOURCE_ROOT / 'tests/gtest/config'
 BASIC_FILTER = '-xlio*:ultra*:tcp_event.rdhup_worker_rejected_reconnect:*worker_thread_only*'
 # This test previously skipped itself when the legacy delegate env var was set.
 DELEGATE_FILTER = (BASIC_FILTER + ':'
-                   '*tcp_with_fifo.accepted_socket_inherits_the_setsockopt_param*')
+                   '*tcp_with_fifo.accepted_socket_inherits_the_setsockopt_param*:'
+                   # With linger_0, close() aborts, so this test cannot reach its last ACK.
+                   'sock_fd_ownership.connected_close_releases_port')
 WORKER_FILTER = ('tcp_listen*:sock_socket.ti_2:tcp_bind*:tcp_event.*:'
                  'tcp_stream_integrity*:*worker_thread_only*-tcp_bind.mapped_ipv4_bind:*r2c_only*')
 PASSTHROUGH_FILTER = 'tcp_listen_connect_nb.server_client_nb'
@@ -82,6 +84,7 @@ PROFILES = {
                                    'test-passthrough-rules-wt'),
     'passthrough-rules-r2c': Profile('passthrough-rules-r2c.json', PASSTHROUGH_FILTER,
                                     'test-passthrough-rules-r2c'),
+    'deferred-close': Profile('deferred-close.json', 'sock_fd_ownership.*', 'test-deferred-close'),
 }
 
 

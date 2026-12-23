@@ -207,7 +207,7 @@ char *sprintf_sockaddr(char *buf, int buflen, const struct sockaddr *_addr, sock
     return buf;
 }
 
-bool handle_close(int fd, bool cleanup, bool passthrough)
+bool handle_close(int fd, bool cleanup, bool passthrough, bool app_close)
 {
     bool to_close_now = true;
     bool is_for_udp_pool = false;
@@ -230,10 +230,17 @@ bool handle_close(int fd, bool cleanup, bool passthrough)
             // Save this value before pointer is destructed
             is_for_udp_pool = sockfd->m_is_for_socket_pool;
 #endif
-            g_p_fd_collection->del_sockfd(fd, is_for_udp_pool);
             if (safe_mce_sys().deferred_close) {
-                to_close_now = false;
+                if (safe_mce_sys().is_threads_mode()) {
+                    // In worker threads mode, the object closes fd on every deletion path.
+                    to_close_now = false;
+                } else if (to_close_now && app_close && !is_for_udp_pool) {
+                    // Hand fd over to the object before del_sockfd() can destroy it.
+                    sockfd->set_fd_close_deferred();
+                    to_close_now = false;
+                }
             }
+            g_p_fd_collection->del_sockfd(fd, is_for_udp_pool);
         }
         if (fd_collection_get_epfd(fd)) {
             g_p_fd_collection->del_epfd(fd, cleanup);
@@ -832,7 +839,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(close)(int __fd)
 
     srdr_logdbg_entry("fd=%d", __fd);
 
-    bool toclose = handle_close(__fd);
+    bool toclose = handle_close(__fd, false, false, true);
     int rc = toclose ? SYSCALL(close, __fd) : 0;
 
     return rc;

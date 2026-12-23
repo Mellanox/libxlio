@@ -340,6 +340,7 @@ public:
     bool is_blocking(void) { return m_b_blocking; }
     bool flow_in_reuse(void) { return m_reuseaddr | m_reuseport; }
     bool is_shadow_socket_present() { return m_fd >= 0 && m_fd != m_rx_epfd; }
+    void set_fd_close_deferred() { m_fd_close_deferred = true; }
     uint32_t get_flow_tag_val() { return m_flow_tag_id; }
     in_protocol_t get_protocol(void) { return m_protocol; }
     socket_stats_t *get_sock_stats() const { return m_p_socket_stats; }
@@ -567,6 +568,8 @@ protected:
     struct xlio_rate_limit_t m_so_ratelimit;
     uint32_t m_pcp = 0U;
     uint32_t m_flow_tag_id = 0U; // Flow Tag for this socket
+    // The application's close() handed m_fd over to this object.
+    bool m_fd_close_deferred = false;
 
     /*
      * XLIO Ultra API
