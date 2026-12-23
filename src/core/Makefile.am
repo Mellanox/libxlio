@@ -185,6 +185,7 @@ libxlio_la_SOURCES := \
 	util/match.cpp \
 	util/utils.cpp \
 	util/instrumentation.cpp \
+	util/vm_detection.cpp \
 	util/sys_vars.cpp \
 	util/sys_vars_configurator.cpp \
 	util/data_updater.cpp \
@@ -363,6 +364,7 @@ libxlio_la_SOURCES := \
 	util/sock_addr.h \
 	util/relaxed_ordering.h \
 	util/sysctl_reader.h \
+	util/vm_detection.h \
 	util/sys_vars.h \
 	util/sys_vars_configurator.h \
 	util/sys_vars_types.h \
