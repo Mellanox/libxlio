@@ -304,27 +304,61 @@ void sys_var_configurator::configure()
     configure_after_user_settings();
 }
 
-static std::string acceleration_rules_to_legacy(
-    const std::vector<std::experimental::any> &acceleration_rules)
+using config_object_t = std::map<std::string, std::experimental::any>;
+using config_array_t = std::vector<std::experimental::any>;
+
+template <typename T>
+static const T &get_rule_value(const std::experimental::any &value, const std::string &key)
+{
+    const T *typed_value = std::experimental::any_cast<T>(&value);
+    if (!typed_value) {
+        throw_xlio_exception("Type mismatch for key '" + key + "': expected " +
+                             config_registry::get_user_friendly_type_name(typeid(T)) + ", got " +
+                             config_registry::get_user_friendly_type_name(value.type()));
+    }
+    return *typed_value;
+}
+
+template <typename T>
+static const T &get_rule_field(const config_object_t &rule, const std::string &rule_key,
+                               const std::string &field)
+{
+    auto it = rule.find(field);
+    if (it == rule.end()) {
+        throw_xlio_exception("Missing required key '" + rule_key + "." + field + "'");
+    }
+    return get_rule_value<T>(it->second, rule_key + "." + field);
+}
+
+static std::string acceleration_rules_to_legacy(const config_array_t &acceleration_rules)
 {
     std::string result;
 
     for (size_t i = 0; i < acceleration_rules.size(); i++) {
-        auto rule_object =
-            std::experimental::any_cast<std::map<std::string, std::experimental::any>>(
-                acceleration_rules[i]);
+        const std::string rule_key =
+            std::string(CONFIG_VAR_ACCEL_CONTROL_RULES.name) + "[" + std::to_string(i) + "]";
+        const config_object_t &rule_object =
+            get_rule_value<config_object_t>(acceleration_rules[i], rule_key);
+
+        for (const auto &field : rule_object) {
+            if (field.first != "id" && field.first != "name" && field.first != "actions") {
+                throw_xlio_exception("Unknown key '" + rule_key + "." + field.first +
+                                     "'. Allowed keys: id, name, actions");
+            }
+        }
+
+        const std::string &id = get_rule_field<std::string>(rule_object, rule_key, "id");
+        const std::string &name = get_rule_field<std::string>(rule_object, rule_key, "name");
+        const config_array_t &actions =
+            get_rule_field<config_array_t>(rule_object, rule_key, "actions");
 
         // Add application info
-        result += "application-id " +
-            std::experimental::any_cast<std::string>(rule_object["name"]) + " " +
-            std::experimental::any_cast<std::string>(rule_object["id"]) + ",";
+        result += "application-id " + name + " " + id + ",";
 
         // Add actions
-        auto actions = std::experimental::any_cast<std::vector<std::experimental::any>>(
-            rule_object["actions"]);
-
         for (size_t j = 0; j < actions.size(); j++) {
-            result += std::experimental::any_cast<std::string>(actions[j]);
+            result += get_rule_value<std::string>(actions[j],
+                                                  rule_key + ".actions[" + std::to_string(j) + "]");
             if (j < actions.size() - 1) {
                 result += ",";
             }

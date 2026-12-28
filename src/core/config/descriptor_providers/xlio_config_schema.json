@@ -1413,6 +1413,7 @@
                                 }
                             }
                         },
+                        "required": ["id", "name", "actions"],
                         "additionalProperties": false
                     }
                 }

@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
  */
 
+#include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
 #include <dirent.h>
 #include <fstream>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "common/subprocess_test.h"
@@ -748,4 +751,88 @@ TEST_F(output, config_tx_ring_elements_count_below_minimum)
                   text.find(std::string("Value ") + value + " is less than minimum 2"))
             << text;
     }
+}
+
+static void write_rules_config(const std::string &path, const char *rules)
+{
+    std::ofstream cfg(path);
+    cfg << R"({"acceleration_control": {"rules": [)" << rules << "]}}";
+    cfg.close();
+    ASSERT_FALSE(cfg.fail()) << "Failed to write " << path;
+}
+
+/**
+ * @test output.config_acceleration_rules_invalid_rule
+ * @brief
+ *    Tests that XLIO refuses a malformed acceleration_control.rules entry with a clear error
+ *
+ * @details
+ *    A rule is an object with an "id" string, a "name" string and an "actions" array of
+ *    strings, and no other keys. XLIO must refuse any other rule at config load and exit.
+ */
+TEST_F(output, config_acceleration_rules_invalid_rule)
+{
+    struct test_case {
+        const char *rules;
+        const char *error;
+    };
+
+    // clang-format off
+    static const test_case cases[] = {
+        {R"("tcp")",
+         "Type mismatch for key 'acceleration_control.rules[0]': expected object, got string"},
+        {R"({"id": "0", "actions": ["a"]})",
+         "Missing required key 'acceleration_control.rules[0].name'"},
+        {R"({"name": "a", "actions": ["a"]})",
+         "Missing required key 'acceleration_control.rules[0].id'"},
+        {R"({"actions": ["a"]})",
+         "Missing required key 'acceleration_control.rules[0].id'"},
+        {R"({"id": "0", "name": "a"})",
+         "Missing required key 'acceleration_control.rules[0].actions'"},
+        {R"({"id": 0, "name": "a", "actions": ["a"]})",
+         "Type mismatch for key 'acceleration_control.rules[0].id': expected string, got integer"},
+        {R"({"id": "0", "name": "a", "actions": "a"})",
+         "Type mismatch for key 'acceleration_control.rules[0].actions': expected array, got string"},
+        {R"({"id": "0", "name": "a", "actions": ["a", true]})",
+         "Type mismatch for key 'acceleration_control.rules[0].actions[1]': expected string, got boolean"},
+        {R"({"id": "0", "name": "a", "actions": ["a"], "transport": "tcp"})",
+         "Unknown key 'acceleration_control.rules[0].transport'. Allowed keys: id, name, actions"},
+        {R"({"id": "0", "name": "a", "actions": ["a"]}, {"id": "1"})",
+         "Missing required key 'acceleration_control.rules[1].name'"},
+        {R"({"id": "tcp_client", "transport": "tcp", "direction": "client", "local_ip": "*",
+             "local_port": "*", "remote_ip": "*", "remote_port": "*"})",
+         "Unknown key 'acceleration_control.rules[0].direction'. Allowed keys: id, name, actions"},
+    };
+    // clang-format on
+
+    // mkstemps() creates a unique file that only this user can write
+    char config_file[] = "/tmp/xlio_gtest_accel_rules_XXXXXX.json";
+    int fd = mkstemps(config_file, strlen(".json"));
+    ASSERT_NE(-1, fd) << "mkstemps failed: " << strerror(errno);
+    close(fd);
+
+    auto check_case = [&](const test_case &item) {
+        ASSERT_NO_FATAL_FAILURE(write_rules_config(config_file, item.rules));
+        std::string cmd =
+            "sh -c \"XLIO_USE_NEW_CONFIG=1 XLIO_CONFIG_FILE=" + std::string(config_file) +
+            " ls\" > " + m_output_file + " 2>&1";
+
+        int rc = system(cmd.c_str());
+        std::string text = read_file(m_output_file);
+
+        ASSERT_TRUE(WIFEXITED(rc)) << text;
+        ASSERT_EQ(255, WEXITSTATUS(rc)) << text;
+        ASSERT_NE(std::string::npos, text.find("Configuration failed to load")) << text;
+        ASSERT_NE(std::string::npos, text.find(item.error)) << text;
+    };
+
+    for (const auto &item : cases) {
+        SCOPED_TRACE(item.rules);
+        check_case(item);
+        if (HasFatalFailure()) {
+            break;
+        }
+    }
+
+    unlink(config_file);
 }
