@@ -327,7 +327,7 @@ int fd_collection::addepfd(int epfd, int size)
     if (p_fd_info) {
         fdcoll_logwarn("[fd=%d] Deleting old duplicate sockinfo object (%p)", epfd, p_fd_info);
         unlock();
-        handle_close(epfd, true);
+        handle_close(epfd, close_reason::STALE_FD);
         lock();
     }
 
@@ -363,7 +363,7 @@ int fd_collection::add_cq_channel_fd(int cq_ch_fd, ring *p_ring)
     if (p_fd_info) {
         fdcoll_logwarn("[fd=%d] Deleting old duplicate sockinfo object (%p)", cq_ch_fd, p_fd_info);
         unlock();
-        handle_close(cq_ch_fd, true);
+        handle_close(cq_ch_fd, close_reason::STALE_FD);
         lock();
     }
     BULLSEYE_EXCLUDE_BLOCK_END
@@ -374,7 +374,7 @@ int fd_collection::add_cq_channel_fd(int cq_ch_fd, ring *p_ring)
     if (p_cq_ch_fd_api_obj) {
         fdcoll_logwarn("[fd=%d] Deleting old duplicate object (%p)", cq_ch_fd, p_cq_ch_fd_api_obj);
         unlock();
-        handle_close(cq_ch_fd, true);
+        handle_close(cq_ch_fd, close_reason::STALE_FD);
         lock();
     }
     BULLSEYE_EXCLUDE_BLOCK_END

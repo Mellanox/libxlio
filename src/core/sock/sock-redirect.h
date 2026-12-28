@@ -231,7 +231,16 @@ extern iomux_stats_t *g_p_epoll_stats;
 
 int do_global_ctors();
 void reset_globals();
-bool handle_close(int fd, bool cleanup = false, bool passthrough = false);
+
+// Why handle_close() removes the XLIO object of an fd.
+enum class close_reason {
+    APP_CLOSE, // The close() wrapper closes fd.
+    PASSTHROUGH, // XLIO hands fd over to the OS.
+    STALE_FD, // The OS returned fd for a new file.
+    REMOVE_OBJECT, // Removal outside close(): dup2(), fcntl(F_DUPFD) and __res_iclose().
+};
+// Removes the XLIO object of fd. With APP_CLOSE, true means that the caller must close(2) fd.
+bool handle_close(int fd, close_reason reason);
 
 // allow calling our socket(...) implementation safely from within libxlio.so
 // this is critical in case XLIO was loaded using dlopen and not using LD_PRELOAD

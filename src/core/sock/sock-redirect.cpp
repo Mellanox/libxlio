@@ -161,7 +161,7 @@ void get_orig_funcs()
         bool passthrough = p_socket_object->isPassthrough();                                       \
         __ret = __func_and_params__;                                                               \
         if (!passthrough && p_socket_object->isPassthrough()) {                                    \
-            handle_close(__fd, false, true);                                                       \
+            handle_close(__fd, close_reason::PASSTHROUGH);                                         \
         }                                                                                          \
     } while (0);
 
@@ -207,8 +207,10 @@ char *sprintf_sockaddr(char *buf, int buflen, const struct sockaddr *_addr, sock
     return buf;
 }
 
-bool handle_close(int fd, bool cleanup, bool passthrough)
+bool handle_close(int fd, close_reason reason)
 {
+    const bool cleanup = (reason == close_reason::STALE_FD);
+    const bool passthrough = (reason == close_reason::PASSTHROUGH);
     bool to_close_now = true;
     bool is_for_udp_pool = false;
 
@@ -320,7 +322,7 @@ int bind_internal(void *sock, const struct sockaddr *addr, socklen_t addrlen)
     int ret = p_socket_object->bind(addr, addrlen);
     if (p_socket_object->isPassthrough()) {
         int fd = p_socket_object->get_fd();
-        handle_close(fd, false, true);
+        handle_close(fd, close_reason::PASSTHROUGH);
         if (ret) {
             ret = SYSCALL(bind, fd, addr, addrlen);
         }
@@ -655,7 +657,7 @@ static void xlio_epoll_create(int epfd, int size)
 {
     if (g_p_fd_collection) {
         // Sanity check to remove any old sockinfo object using the same fd!!
-        handle_close(epfd, true);
+        handle_close(epfd, close_reason::STALE_FD);
 
         // insert epfd to fd_collection as epfd_info
         g_p_fd_collection->addepfd(epfd, size);
@@ -832,7 +834,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(close)(int __fd)
 
     srdr_logdbg_entry("fd=%d", __fd);
 
-    bool toclose = handle_close(__fd);
+    bool toclose = handle_close(__fd, close_reason::APP_CLOSE);
     int rc = toclose ? SYSCALL(close, __fd) : 0;
 
     return rc;
@@ -855,7 +857,7 @@ EXPORT_SYMBOL void XLIO_SYMBOL(__res_iclose)(res_state statp, bool free_addr)
     for (int ns = 0; ns < statp->_u._ext.nscount; ns++) {
         int sock = statp->_u._ext.nssocks[ns];
         if (sock != -1) {
-            handle_close(sock);
+            handle_close(sock, close_reason::REMOVE_OBJECT);
         }
     }
     SYSCALL(__res_iclose, statp, free_addr);
@@ -950,7 +952,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(listen)(int __fd, int backlog)
 
     if (p_socket_object) {
         if (prepared > 0) { // Passthrough
-            handle_close(__fd, false, true);
+            handle_close(__fd, close_reason::PASSTHROUGH);
         } else {
 #if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
             if (g_p_app && g_p_app->type != APP_NONE) {
@@ -1063,7 +1065,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(connect)(int __fd, const struct sockaddr *__to, so
     } else {
         ret = p_socket_object->connect(__to, __tolen);
         if (p_socket_object->isPassthrough()) {
-            handle_close(__fd, false, true);
+            handle_close(__fd, close_reason::PASSTHROUGH);
             if (ret) {
                 ret = SYSCALL(connect, __fd, __to, __tolen);
             }
@@ -1205,7 +1207,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(fcntl)(int __fd, int __cmd, ...)
     }
 
     if (__cmd == F_DUPFD) {
-        handle_close(__fd);
+        handle_close(__fd, close_reason::REMOVE_OBJECT);
     }
 
     if (ret >= 0) {
@@ -1249,7 +1251,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(fcntl64)(int __fd, int __cmd, ...)
     }
 
     if (__cmd == F_DUPFD) {
-        handle_close(__fd);
+        handle_close(__fd, close_reason::REMOVE_OBJECT);
     }
 
     if (ret >= 0) {
@@ -2164,8 +2166,8 @@ EXPORT_SYMBOL int XLIO_SYMBOL(socketpair)(int __domain, int __type, int __protoc
 
     // Sanity check to remove any old sockinfo object using the same fd!!
     if (ret == 0 && g_p_fd_collection) {
-        handle_close(__sv[0], true);
-        handle_close(__sv[1], true);
+        handle_close(__sv[0], close_reason::STALE_FD);
+        handle_close(__sv[1], close_reason::STALE_FD);
     }
 
     return ret;
@@ -2190,9 +2192,9 @@ EXPORT_SYMBOL int XLIO_SYMBOL(pipe)(int __filedes[2])
     if (ret == 0 && g_p_fd_collection) {
         // Sanity check to remove any old sockinfo object using the same fd!!
         int fdrd = __filedes[0];
-        handle_close(fdrd, true);
+        handle_close(fdrd, close_reason::STALE_FD);
         int fdwr = __filedes[1];
-        handle_close(fdwr, true);
+        handle_close(fdwr, close_reason::STALE_FD);
     }
 
     return ret;
@@ -2212,7 +2214,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(open)(__const char *__file, int __oflag, ...)
     srdr_logdbg("(file=%s, flags=%#x, mode=%#x) = %d", __file, __oflag, mode, fd);
 
     // Sanity check to remove any old sockinfo object using the same fd!!
-    handle_close(fd, true);
+    handle_close(fd, close_reason::STALE_FD);
 
     return fd;
 }
@@ -2226,7 +2228,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(creat)(const char *__pathname, mode_t __mode)
     srdr_logdbg("(pathname=%s, mode=%#x) = %d", __pathname, __mode, fd);
 
     // Sanity check to remove any old sockinfo object using the same fd!!
-    handle_close(fd, true);
+    handle_close(fd, close_reason::STALE_FD);
 
     return fd;
 }
@@ -2249,7 +2251,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(dup)(int __fd)
     srdr_logdbg("(fd=%d) = %d", __fd, fid);
 
     // Sanity check to remove any old sockinfo object using the same fd!!
-    handle_close(fid, true);
+    handle_close(fid, close_reason::STALE_FD);
 #if defined(DEFINED_ENVOY)
     if (g_p_app && g_p_app->type == APP_ENVOY) {
         /* a clone parent is sockinfo-backed and not reuse_port */
@@ -2276,7 +2278,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(dup2)(int __fd, int __fd2)
 
     if (safe_mce_sys().close_on_dup2 && __fd != __fd2) {
         srdr_logdbg("oldfd=%d, newfd=%d. Closing %d in XLIO.", __fd, __fd2, __fd2);
-        handle_close(__fd2);
+        handle_close(__fd2, close_reason::REMOVE_OBJECT);
     }
 
     int fid = SYSCALL(dup2, __fd, __fd2);
@@ -2284,7 +2286,7 @@ EXPORT_SYMBOL int XLIO_SYMBOL(dup2)(int __fd, int __fd2)
     srdr_logdbg("(fd=%d, fd2=%d) = %d", __fd, __fd2, fid);
 
     // Sanity check to remove any old sockinfo object using the same fd!!
-    handle_close(fid, true);
+    handle_close(fid, close_reason::STALE_FD);
 
     return fid;
 }
