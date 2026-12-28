@@ -1,0 +1,17 @@
+# nSpect registration of a LibXLIO release, consumed by nspect-register-artifacts
+# in the nspect_runner image. Source-only mode: no binaries are registered.
+# Schema: https://github.com/Mellanox/swx_ci/blob/master/scripts/nspect_register_artifacts.example.yaml
+#
+# ${VAR} values come from .ci/pipeline/release_matrix_job.yaml and the job parameters.
+# The SSA client id and secret are read from NSPECT_SSA_CLIENT_ID / NSPECT_SSA_CLIENT_SECRET.
+# The tool registers under major.minor (3.81.1 -> 3.81).
+
+nspect_id: "${XLIO_NSPECT_ID}"
+program_version_name: "${release_tag}"
+nspect_base_url: "${NSPECT_BASE_URL}"
+program_name: "XLIO"
+
+source_repos:
+  - source_pointer: "git@github.com:Mellanox/libxlio.git"
+    branches:
+      - "${release_tag}"
