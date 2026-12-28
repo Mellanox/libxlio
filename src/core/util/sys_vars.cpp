@@ -1894,6 +1894,9 @@ void mce_sys_var::get_params()
             vlog_printf(VLOG_ERROR, "Error: Configuration failed to load.\n%s\n",
                         e.message.c_str());
             exit(-1);
+        } catch (const std::exception &e) {
+            vlog_printf(VLOG_ERROR, "Error: Configuration failed to load.\n%s\n", e.what());
+            exit(-1);
         }
     }
 
