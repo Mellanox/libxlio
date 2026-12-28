@@ -1,0 +1,27 @@
+{
+  "hardware_features": {
+    "tcp": {
+      "lro": "enable"
+    }
+  },
+  "network": {
+    "protocols": {
+      "tcp": {
+        "quickack": false,
+        "timer_msec": 400
+      }
+    }
+  },
+  "monitor": {
+    "stats": {
+      "fd_num": 64,
+      "file_path": "%RUN_DIR%/monitor_stats.log"
+    }
+  },
+  "performance": {
+    "max_gro_streams": 0,
+    "polling": {
+      "blocking_rx_poll_usec": 0
+    }
+  }
+}
