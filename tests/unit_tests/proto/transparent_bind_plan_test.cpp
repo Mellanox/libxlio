@@ -18,8 +18,8 @@
 #include <linux/netlink.h>
 #include <map>
 
-namespace {
-template <typename Predicate> bool any_entry(const transparent_bind_plan &plan, Predicate matches)
+template <typename Predicate>
+static bool any_entry(const transparent_bind_plan &plan, Predicate matches)
 {
     for (const auto &listener : plan.m_listeners) {
         for (const auto &entry : listener.m_entries) {
@@ -31,18 +31,19 @@ template <typename Predicate> bool any_entry(const transparent_bind_plan &plan, 
     return false;
 }
 
-xt_entry_target *xlio_ipt_get_target(xlio_ipt_entry *entry)
+static xt_entry_target *xlio_ipt_get_target(xlio_ipt_entry *entry)
 {
     return reinterpret_cast<xt_entry_target *>(reinterpret_cast<unsigned char *>(entry) +
                                                entry->m_target_offset);
 }
 
-constexpr size_t xt_aligned_size(size_t size)
+static constexpr size_t xt_aligned_size(size_t size)
 {
     constexpr size_t mask = alignof(_xt_align) - 1;
     return (size + mask) & ~mask;
 }
 
+namespace {
 // Supply the kernel files and socket replies that discovery reads for a legacy mangle table.
 // Tests build the rule bytes in the order in which the kernel would return them.
 class table_fixture : public kernel_table_api {
@@ -270,12 +271,14 @@ TEST(transparent_bind_plan_discovery, distinguishes_denial_from_empty_tables)
     EXPECT_TRUE(plan.m_listeners.empty());
 }
 using wire = std::vector<uint8_t>;
-wire raw(const void *data, size_t len)
+} // namespace
+
+static wire raw(const void *data, size_t len)
 {
     const auto *p = static_cast<const uint8_t *>(data);
     return {p, p + len};
 }
-wire joined(std::initializer_list<wire> blocks)
+static wire joined(std::initializer_list<wire> blocks)
 {
     wire bytes;
     for (const auto &part : blocks) {
@@ -283,7 +286,7 @@ wire joined(std::initializer_list<wire> blocks)
     }
     return bytes;
 }
-wire attr(uint16_t type, const wire &data)
+static wire attr(uint16_t type, const wire &data)
 {
     auto len = static_cast<uint16_t>(NLA_HDRLEN + data.size());
     nlattr a {len, type};
@@ -294,27 +297,27 @@ wire attr(uint16_t type, const wire &data)
     }
     return out;
 }
-wire num(uint16_t key, uint32_t val)
+static wire num(uint16_t key, uint32_t val)
 {
     auto net = htonl(val);
     return attr(key, raw(&net, sizeof(net)));
 }
-wire str(uint16_t key, const std::string &val)
+static wire str(uint16_t key, const std::string &val)
 {
     return attr(key, raw(val.c_str(), val.size() + 1));
 }
-wire expression(const std::string &type, std::initializer_list<wire> args)
+static wire expression(const std::string &type, std::initializer_list<wire> args)
 {
     return attr(NFTA_LIST_ELEM,
                 joined({str(NFTA_EXPR_NAME, type), attr(NFTA_EXPR_DATA, joined(args))}));
 }
-wire literal(unsigned reg, const wire &value)
+static wire literal(unsigned reg, const wire &value)
 {
     return expression(
         "immediate",
         {num(NFTA_IMMEDIATE_DREG, reg), attr(NFTA_IMMEDIATE_DATA, attr(NFTA_DATA_VALUE, value))});
 }
-wire verdict(int action, const std::string &chain = "")
+static wire verdict(int action, const std::string &chain = "")
 {
     auto data = num(NFTA_VERDICT_CODE, action);
     if (!chain.empty()) {
@@ -324,26 +327,26 @@ wire verdict(int action, const std::string &chain = "")
                       {num(NFTA_IMMEDIATE_DREG, NFT_REG_VERDICT),
                        attr(NFTA_IMMEDIATE_DATA, attr(NFTA_DATA_VERDICT, data))});
 }
-wire cmp(const wire &v, bool inverse = false)
+static wire cmp(const wire &v, bool inverse = false)
 {
     return expression(
         "cmp",
         {num(NFTA_CMP_SREG, NFT_REG_1), num(NFTA_CMP_OP, inverse ? NFT_CMP_NEQ : NFT_CMP_EQ),
          attr(NFTA_CMP_DATA, attr(NFTA_DATA_VALUE, v))});
 }
-wire load_dport()
+static wire load_dport()
 {
     return expression(
         "payload",
         {num(NFTA_PAYLOAD_BASE, NFT_PAYLOAD_TRANSPORT_HEADER), num(NFTA_PAYLOAD_DREG, NFT_REG_1),
          num(NFTA_PAYLOAD_OFFSET, 2), num(NFTA_PAYLOAD_LEN, 2)});
 }
-wire dport(uint16_t port)
+static wire dport(uint16_t port)
 {
     port = htons(port);
     return joined({load_dport(), cmp(raw(&port, sizeof(port)))});
 }
-wire dport_range(uint16_t first, uint16_t last)
+static wire dport_range(uint16_t first, uint16_t last)
 {
     first = htons(first);
     last = htons(last);
@@ -354,7 +357,7 @@ wire dport_range(uint16_t first, uint16_t last)
                      attr(NFTA_RANGE_FROM_DATA, attr(NFTA_DATA_VALUE, raw(&first, sizeof(first)))),
                      attr(NFTA_RANGE_TO_DATA, attr(NFTA_DATA_VALUE, raw(&last, sizeof(last))))})});
 }
-wire tproxy(uint16_t port)
+static wire tproxy(uint16_t port)
 {
     port = htons(port);
     return joined(
@@ -364,6 +367,7 @@ wire tproxy(uint16_t port)
          verdict(NF_ACCEPT)});
 }
 
+namespace {
 // Supply nftables generation, chain and rule replies for the discovery tests. The inherited
 // legacy table lets a test present both backends to the same scanner.
 class nft_fixture : public table_fixture {

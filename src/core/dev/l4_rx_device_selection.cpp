@@ -13,8 +13,7 @@
 #include <cerrno>
 #include <mutex>
 
-namespace {
-bool first_unmatched_listener(in_addr_t ip, uint16_t port)
+static bool first_unmatched_listener(in_addr_t ip, uint16_t port)
 {
     // Workers share the process bind plan. Report each bound endpoint once.
     static std::mutex lock;
@@ -22,7 +21,6 @@ bool first_unmatched_listener(in_addr_t ip, uint16_t port)
     std::lock_guard<std::mutex> guard(lock);
     return warned.emplace(ip, port).second;
 }
-} //namespace
 
 int l4_rx_device_selection::prepare()
 {

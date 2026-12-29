@@ -6,12 +6,10 @@
 
 #include "rfs_tcp_shared.h"
 
-namespace {
-bool matches_prefix(in_addr_t address, in_addr_t network, uint8_t length)
+static bool matches_prefix(in_addr_t address, in_addr_t network, uint8_t length)
 {
     return !length || ((ntohl(address ^ network) >> (32 - length)) == 0);
 }
-} // namespace
 
 const tcp_syn_admission *rfs_tcp_shared::select_next(const mem_buf_desc_t *packet,
                                                      size_t &next) const

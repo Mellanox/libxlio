@@ -21,10 +21,10 @@ void append_address(rule &r, field key, uint32_t address, uint32_t mask, bool in
     r.m_matches.push_back({key, lo, lo | ~host_mask, inverse, {}});
 }
 
-namespace {
-constexpr unsigned max_output = 4096;
-constexpr unsigned max_states = 131072;
+static constexpr unsigned max_output = 4096;
+static constexpr unsigned max_states = 131072;
 
+namespace {
 // Represent an inclusive range of IPv4 addresses or ports in host byte order. The evaluator
 // intersects and splits these ranges as it follows the firewall rules.
 struct interval {
@@ -58,10 +58,11 @@ struct region {
     // uses these exclusions when it follows later rules and compares possible hook orders.
     std::vector<std::string> m_excluded_ifaces;
 };
+} // namespace
 
 // Partition a region into the packets that match one condition and its exact complement.
-void split(const region &in, const condition &c, std::vector<region> &hit,
-           std::vector<region> &miss)
+static void split(const region &in, const condition &c, std::vector<region> &hit,
+                  std::vector<region> &miss)
 {
     auto &yes = c.m_invert ? miss : hit;
     auto &no = c.m_invert ? hit : miss;
@@ -101,6 +102,7 @@ void split(const region &in, const condition &c, std::vector<region> &hit,
     }
 }
 
+namespace {
 // Represent one IPv4 network that fits entirely inside an address interval. One or more
 // of these networks can cover the interval exactly in the final steering entries.
 struct prefix {
@@ -112,7 +114,9 @@ struct prefix {
     // to represent exactly the addresses in a terminal region.
     uint8_t m_length;
 };
-std::vector<prefix> prefixes(interval ip)
+} // namespace
+
+static std::vector<prefix> prefixes(interval ip)
 {
     std::vector<prefix> result;
     uint64_t lo = ip.m_lo;
@@ -129,6 +133,7 @@ std::vector<prefix> prefixes(interval ip)
     return result;
 }
 
+namespace {
 // Remember the current position in one chain. A jump keeps the caller frame on the stack
 // so a return can resume evaluation at the rule after the jump.
 struct frame {
@@ -176,25 +181,26 @@ struct terminal_match {
     // owner for comparison and diagnostics until all orders have been evaluated.
     bool m_disputed = false;
 };
+} // namespace
 
-auto scope_key(const region &r)
+static auto scope_key(const region &r)
 {
     return std::tie(r.m_iface, r.m_excluded_ifaces, r.m_src.m_lo, r.m_src.m_hi, r.m_dst.m_lo,
                     r.m_dst.m_hi, r.m_ports.m_lo, r.m_ports.m_hi);
 }
 
-bool same_target(const rule &a, const rule &b)
+static bool same_target(const rule &a, const rule &b)
 {
     return a.m_target_ip == b.m_target_ip && a.m_target_port == b.m_target_port;
 }
 
-std::string ipv4_text(in_addr_t network)
+static std::string ipv4_text(in_addr_t network)
 {
     char text[INET_ADDRSTRLEN];
     return inet_ntop(AF_INET, &network, text, sizeof(text)) ? text : "<invalid>";
 }
 
-std::string describe_region(const region &r)
+static std::string describe_region(const region &r)
 {
     auto addresses = [](const interval &ip) -> std::string {
         if (ip.m_lo == 0 && ip.m_hi == UINT32_MAX) {
@@ -228,7 +234,7 @@ std::string describe_region(const region &r)
     return text;
 }
 
-std::string describe_owner(const rule *owner)
+static std::string describe_owner(const rule *owner)
 {
     if (!owner) {
         return "kernel (no redirect)";
@@ -237,21 +243,21 @@ std::string describe_owner(const rule *owner)
         (owner->m_target_port ? std::to_string(owner->m_target_port) : "preserve-wire-port");
 }
 
-bool matches_all_ports(const rule &r)
+static bool matches_all_ports(const rule &r)
 {
     return std::none_of(r.m_matches.begin(), r.m_matches.end(), [](const condition &c) {
         return c.m_key == field::port && (c.m_invert || c.m_lo > 1 || c.m_hi < UINT16_MAX);
     });
 }
 
-bool intersect(interval &a, const interval &b)
+static bool intersect(interval &a, const interval &b)
 {
     a.m_lo = std::max(a.m_lo, b.m_lo);
     a.m_hi = std::min(a.m_hi, b.m_hi);
     return a.m_lo <= a.m_hi;
 }
 
-bool intersect(region &a, const region &b)
+static bool intersect(region &a, const region &b)
 {
     if (!intersect(a.m_ports, b.m_ports) || !intersect(a.m_src, b.m_src) ||
         !intersect(a.m_dst, b.m_dst) ||
@@ -282,7 +288,7 @@ bool intersect(region &a, const region &b)
 // only when higher-priority fixed redirects account for every missing wire port
 // on exactly the same address and interface scope. A drop, undecidable path,
 // or partial-scope exception leaves a hole and prevents this reduction.
-void combine_fixed_exceptions(std::vector<terminal_match> &matches)
+static void combine_fixed_exceptions(std::vector<terminal_match> &matches)
 {
     using address_scope = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, std::string>;
     std::map<address_scope, std::vector<terminal_match *>> groups;
@@ -341,6 +347,7 @@ void combine_fixed_exceptions(std::vector<terminal_match> &matches)
     }
 }
 
+namespace {
 // Follow the decoded prerouting chains for IPv4 TCP packets. Build listener entries for
 // packet regions whose final TPROXY target is the same in every evaluated hook order.
 class evaluator {
@@ -700,7 +707,7 @@ private:
         }
     }
 };
-} //namespace
+} // namespace
 transparent_bind_plan compile(const chains &tables)
 {
     try {

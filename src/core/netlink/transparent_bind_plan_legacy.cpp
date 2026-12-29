@@ -14,32 +14,31 @@
 #include <linux/netfilter/xt_tcpudp.h>
 
 namespace transparent_bind_plan_discovery {
-namespace {
 // The kernel uses _xt_align to set the alignment of xtables entries and matches.
-bool is_xt_aligned(size_t size)
+static bool is_xt_aligned(size_t size)
 {
     return size % alignof(_xt_align) == 0;
 }
 
-template <typename T> T structure(const void *data, size_t len)
+template <typename T> static T structure(const void *data, size_t len)
 {
     require(len >= sizeof(T), "truncated xtables structure");
     T value;
     memcpy(&value, data, sizeof(value));
     return value;
 }
-std::string name_of(const char *data, size_t len)
+static std::string name_of(const char *data, size_t len)
 {
     const char *nul = static_cast<const char *>(memchr(data, '\0', len));
     require(nul != nullptr, "unterminated xtables name");
     return std::string(data, nul);
 }
-bool has_interface_mask(const unsigned char *mask)
+static bool has_interface_mask(const unsigned char *mask)
 {
     return std::any_of(mask, mask + IFNAMSIZ, [](unsigned char byte) { return byte != 0; });
 }
 
-void in_device(rule &r, const char *name, const unsigned char *mask, bool inverse)
+static void in_device(rule &r, const char *name, const unsigned char *mask, bool inverse)
 {
     if (!has_interface_mask(mask)) {
         if (inverse) {
@@ -61,7 +60,7 @@ void in_device(rule &r, const char *name, const unsigned char *mask, bool invers
     }
 }
 
-void decode_entry(rule &r, const xlio_ipt_entry &e)
+static void decode_entry(rule &r, const xlio_ipt_entry &e)
 {
     const auto &ip = e.m_ip;
     if (ip.m_proto && ((ip.m_proto != IPPROTO_TCP) != !!(ip.m_invflags & XLIO_IPT_INV_PROTO))) {
@@ -117,7 +116,7 @@ void decode_entry(rule &r, const xlio_ipt_entry &e)
     }
 }
 
-void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
+static void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
 {
     std::map<size_t, std::string> starts;
     std::map<size_t, size_t> ends;
@@ -202,7 +201,6 @@ void decode(const xlio_ipt_getinfo &info, const uint8_t *bytes, chains &out)
         }
     }
 }
-} //namespace
 
 void xt_match(rule &r, const std::string &name, unsigned rev, const void *data, size_t size)
 {

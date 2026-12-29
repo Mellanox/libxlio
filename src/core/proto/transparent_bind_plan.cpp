@@ -14,8 +14,7 @@
 #include <new>
 #include <stdexcept>
 
-namespace {
-bool valid_interface(const std::string &name)
+static bool valid_interface(const std::string &name)
 {
     return !name.empty() && name.size() < IFNAMSIZ &&
         (name == "*" ||
@@ -25,7 +24,7 @@ bool valid_interface(const std::string &name)
 }
 
 // The parent takes ownership on success. Free the unattached value if insertion fails.
-json_object *append_json(json_object *parent, const char *key, json_object *value)
+static json_object *append_json(json_object *parent, const char *key, json_object *value)
 {
     if (!value) {
         throw std::bad_alloc();
@@ -39,19 +38,17 @@ json_object *append_json(json_object *parent, const char *key, json_object *valu
     return value;
 }
 
-std::string ipv4_text(in_addr_t address)
+static std::string ipv4_text(in_addr_t address)
 {
     char text[INET_ADDRSTRLEN];
     std::snprintf(text, sizeof(text), "%d.%d.%d.%d", NIPQUAD(address));
     return text;
 }
 
-std::string endpoint(in_addr_t ip, uint16_t port)
+static std::string endpoint(in_addr_t ip, uint16_t port)
 {
     return ipv4_text(ip) + ":" + (port ? std::to_string(port) : "preserve-wire-port");
 }
-
-} //namespace
 
 std::string transparent_bind_plan::to_json() const
 {
