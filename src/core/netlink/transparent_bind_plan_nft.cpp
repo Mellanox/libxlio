@@ -17,6 +17,7 @@
 #include <net/if.h>
 
 namespace transparent_bind_plan_discovery {
+
 namespace {
 // Borrow a contiguous part of the current netlink reply. Its length limits each read and
 // the reply buffer must remain valid until the decoder finishes with the view.
@@ -47,8 +48,9 @@ struct bytes {
         return std::string(reinterpret_cast<const char *>(m_p), m_n - 1);
     }
 };
+} // namespace
 
-template <typename F> void attributes(bytes data, const F &fn)
+template <typename F> static void attributes(bytes data, const F &fn)
 {
     while (data.m_n) {
         require(data.m_n >= sizeof(nlattr), "short nftables attribute");
@@ -62,6 +64,7 @@ template <typename F> void attributes(bytes data, const F &fn)
     }
 }
 
+namespace {
 // Index the attributes at one level of a netlink reply by type. The index borrows each
 // payload from the reply so nested decoders can use the same buffer.
 class attrs {
@@ -255,9 +258,10 @@ struct reg {
     // the rule supplies a target address or port.
     bytes m_literal;
 };
+} // namespace
 
 // The 128-bit registers alias groups of four 32-bit register slots.
-unsigned slot(uint32_t id)
+static unsigned slot(uint32_t id)
 {
     if (id >= NFT_REG_1 && id <= NFT_REG_4) {
         return (id - NFT_REG_1) * 4;
@@ -265,7 +269,7 @@ unsigned slot(uint32_t id)
     require(id >= NFT_REG32_00 && id <= NFT_REG32_15, "invalid nftables data register");
     return id - NFT_REG32_00;
 }
-uint32_t value(bytes data)
+static uint32_t value(bytes data)
 {
     require(data.m_n >= 1 && data.m_n <= 4, "invalid nftables comparison width");
     uint32_t v = 0;
@@ -275,6 +279,7 @@ uint32_t value(bytes data)
     return v;
 }
 
+namespace {
 // Translate one rule in the order of its nftables expressions. Keep the register values
 // between expressions so comparisons can be traced to packet fields or constants.
 struct expressions {
@@ -527,16 +532,17 @@ struct expressions {
         }
     }
 };
+} // namespace
 
-bool ipv4(unsigned family)
+static bool ipv4(unsigned family)
 {
     return family == NFPROTO_IPV4 || family == NFPROTO_INET;
 }
-std::string table_key(unsigned family, const std::string &table)
+static std::string table_key(unsigned family, const std::string &table)
 {
     return "nft/" + std::to_string(family) + "/" + std::to_string(table.size()) + ":" + table + "/";
 }
-void snapshot(nft_socket &sock, chains &out)
+static void snapshot(nft_socket &sock, chains &out)
 {
     std::map<std::string, bool> tables;
     sock.request(NFT_MSG_GETTABLE, NFT_MSG_NEWTABLE, true, [&](unsigned fam, const attrs &a) {
@@ -613,7 +619,6 @@ void snapshot(nft_socket &sock, chains &out)
         out.at(key).m_rules.push_back(std::move(r));
     });
 }
-} // namespace
 int64_t read_nft(kernel_table_api &api, chains *tables)
 {
     bool started = false;

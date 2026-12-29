@@ -17,19 +17,17 @@
 #include <cstring>
 #include <stdexcept>
 
-namespace {
 // XLIO startup creates the cache before listeners can request a plan. Later calls to
 // xlio_init() reuse the cache so all listeners in the process see the same snapshot.
-transparent_bind_plan_cache *process_cache = nullptr;
+static transparent_bind_plan_cache *process_cache = nullptr;
 
 // xlio_exit prints the final report in the DSO's default-priority destructor. Release
 // the process snapshot afterwards, including in static builds and on an actual dlclose.
-void __attribute__((destructor(101))) release_transparent_bind_plan()
+static void __attribute__((destructor(101))) release_transparent_bind_plan()
 {
     delete process_cache;
     process_cache = nullptr;
 }
-} //namespace
 
 void init_transparent_bind_plan()
 {

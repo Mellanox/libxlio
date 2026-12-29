@@ -16,22 +16,21 @@
 #include <system_error>
 #include <utility>
 
-namespace {
-void require(bool ok, const char *reason)
+static void require(bool ok, const char *reason)
 {
     if (!ok) {
         throw std::invalid_argument(reason);
     }
 }
 
-void object_size(json_object *object, int size)
+static void object_size(json_object *object, int size)
 {
     require(
         json_object_is_type(object, json_type_object) && json_object_object_length(object) == size,
         "Unexpected object fields");
 }
 
-json_object *field(json_object *object, const char *name, json_type type)
+static json_object *field(json_object *object, const char *name, json_type type)
 {
     json_object *value = nullptr;
     require(json_object_object_get_ex(object, name, &value) && json_object_is_type(value, type),
@@ -39,7 +38,7 @@ json_object *field(json_object *object, const char *name, json_type type)
     return value;
 }
 
-std::string string_value(json_object *item)
+static std::string string_value(json_object *item)
 {
     const char *value = json_object_get_string(item);
     require(value != nullptr, "Expected a string value");
@@ -48,7 +47,7 @@ std::string string_value(json_object *item)
     return value;
 }
 
-uint16_t port_number(json_object *value, int minimum)
+static uint16_t port_number(json_object *value, int minimum)
 {
     require(json_object_is_type(value, json_type_int), "Expected integer port");
     const auto port = json_object_get_int64(value);
@@ -56,14 +55,14 @@ uint16_t port_number(json_object *value, int minimum)
     return static_cast<uint16_t>(port);
 }
 
-in_addr_t address(const std::string &text)
+static in_addr_t address(const std::string &text)
 {
     in_addr addr = {};
     require(inet_pton(AF_INET, text.c_str(), &addr) == 1, "Expected IPv4 address");
     return addr.s_addr;
 }
 
-void prefix(const std::string &cidr, in_addr_t &network, uint8_t &length)
+static void prefix(const std::string &cidr, in_addr_t &network, uint8_t &length)
 {
     auto slash = cidr.find('/');
     require(slash != std::string::npos && slash + 1 < cidr.size(), "Expected IPv4 CIDR");
@@ -76,7 +75,7 @@ void prefix(const std::string &cidr, in_addr_t &network, uint8_t &length)
     network = address(cidr.substr(0, slash));
 }
 
-void read_manual(transparent_bind_plan &plan, const char *path)
+static void read_manual(transparent_bind_plan &plan, const char *path)
 {
     require(path[0] == '/' && strlen(path) < PATH_MAX,
             "Expected absolute transparent bind plan path");
@@ -141,7 +140,6 @@ void read_manual(transparent_bind_plan &plan, const char *path)
         }
     }
 }
-} //namespace
 
 transparent_bind_plan_cache::transparent_bind_plan_cache(bool enabled, const char *manual_file)
     : m_source(enabled ? transparent_bind_plan_source::automatic

@@ -40,19 +40,21 @@ public:
     // path to the manual reader and remove the file after use.
     char m_path[32] = "/tmp/xlio-plan-XXXXXX";
 };
+} // namespace
 
-const std::string entry =
+static const std::string entry =
     R"({"interface":"sf-in","wire_port":443,"source":"10.1.2.0/24","destination":"10.2.0.0/16"})";
-std::string listener(const std::string &ip, unsigned port, const std::string &entries)
+static std::string listener(const std::string &ip, unsigned port, const std::string &entries)
 {
     return R"({"bind_address":")" + ip + R"(","listen_port":)" + std::to_string(port) +
         R"(,"entries":[)" + entries + "]}";
 }
-std::string document(const std::string &listeners)
+static std::string document(const std::string &listeners)
 {
     return R"({"version":1,"listeners":[)" + listeners + "]}";
 }
 
+namespace {
 TEST(transparent_bind_plan_cache_test, manual_reader_replays_large_compact_export)
 {
     transparent_bind_plan discovered;
