@@ -234,30 +234,6 @@ struct nft_socket : table_socket {
         return id;
     }
 };
-
-// Identify the source of a register value. An invalid slot has no value that the decoder
-// can use in a comparison or as a TPROXY target.
-enum class kind { invalid, src, dst, port, l4, family, iface, literal };
-
-// Describe a value produced by a load or mask operation in this rule. Later expressions
-// use its source and width to translate a comparison or read a TPROXY target.
-struct reg {
-    // Source of the value held in this nftables register. The decoder uses it to recognize
-    // packet fields and immediate constants.
-    kind m_from = kind::invalid;
-
-    // Width of the register value in bytes. The decoder checks comparison widths and
-    // invalidates values that overlap a new register write.
-    size_t m_len = 0;
-
-    // Accumulated address mask in host byte order. The decoder applies bitwise masks before it
-    // converts an address comparison to a network prefix.
-    uint32_t m_mask = UINT32_MAX;
-
-    // View of a constant loaded by an immediate expression. TPROXY reads this constant when
-    // the rule supplies a target address or port.
-    bytes m_literal;
-};
 } // namespace
 
 // The 128-bit registers alias groups of four 32-bit register slots.
@@ -283,98 +259,11 @@ namespace {
 // Translate one rule in the order of its nftables expressions. Keep the register values
 // between expressions so comparisons can be traced to packet fields or constants.
 struct expressions {
-    // Policy rule under construction for this sequence of nftables expressions. The decoder
-    // appends conditions and records the action here.
-    rule &m_r;
-
-    // Qualified table identifier for this rule. The decoder prefixes a jump destination with
-    // it so equal chain names in different tables remain distinct.
-    const std::string &m_table;
-
-    // Sixteen 32-bit register slots shared by the expressions in one rule. Register writes
-    // record a value at its first slot and invalidate overlapping values.
-    std::array<reg, 16> m_regs {};
-
-    // True after the decoder sees a terminating verdict or xtables TPROXY target. A later
-    // expression with behavior other than a counter makes this rule unsupported.
-    bool m_terminal = false;
-
-    // Install a decoded value in its first 32-bit register slot. Invalidate every previous
-    // value that overlaps this write, including a value that starts in an earlier slot.
-    void store(uint32_t id, reg v)
+    // Decode expressions into target_rule. Use its table name to resolve chain jumps.
+    expressions(rule &target_rule, const std::string &table)
+        : m_r(target_rule)
+        , m_table(table)
     {
-        const auto idx = slot(id);
-        const auto width = (v.m_len + 3U) / 4U;
-        require(v.m_len && width <= 4 && idx + width <= m_regs.size(),
-                "invalid nftables register width");
-        // A partial overwrite invalidates any overlapping value that began earlier.
-        for (size_t i = idx > 3 ? idx - 3 : 0; i < idx + width; ++i) {
-            if (i >= idx || i + (m_regs[i].m_len + 3U) / 4U > idx) {
-                m_regs[i] = reg {};
-            }
-        }
-        m_regs[idx] = v;
-    }
-
-    // Translate a register comparison with inclusive bounds and optional inversion. Record
-    // the packet condition, skip the rule if it excludes IPv4 TCP, or mark it unsupported.
-    void cmp(const reg &reg, bytes lo, bytes hi, bool inverse)
-    {
-        if (m_r.m_verdict == action::capture) {
-            m_r.m_unknown = true;
-            return;
-        }
-        if (reg.m_from == kind::iface) {
-            if (lo.m_n == 0 || lo.m_n > IFNAMSIZ || lo.m_n != hi.m_n ||
-                memcmp(lo.m_p, hi.m_p, lo.m_n)) {
-                m_r.m_unknown = true;
-                return;
-            }
-            const auto *nul = static_cast<const uint8_t *>(memchr(lo.m_p, 0, lo.m_n));
-            // The policy compiler uses an empty name to match all ingress interfaces.
-            if (!nul || nul == lo.m_p ||
-                std::any_of(nul, lo.m_p + lo.m_n, [](uint8_t b) { return b != 0; })) {
-                m_r.m_unknown = true;
-                return;
-            }
-            m_r.m_matches.push_back(
-                {field::interface, 0, 0, inverse,
-                 std::string(reinterpret_cast<const char *>(lo.m_p), nul - lo.m_p)});
-            return;
-        }
-        if (reg.m_from == kind::invalid || reg.m_from == kind::literal || lo.m_n != reg.m_len ||
-            hi.m_n != reg.m_len) {
-            m_r.m_unknown = true;
-            return;
-        }
-        const auto low = value(lo), high = value(hi);
-        require(low <= high, "invalid nftables range bounds");
-        if (reg.m_from == kind::l4 || reg.m_from == kind::family) {
-            const unsigned tcp =
-                reg.m_from == kind::l4 ? unsigned(IPPROTO_TCP) : unsigned(NFPROTO_IPV4);
-            if (((tcp >= low && tcp <= high) == inverse)) {
-                m_r.m_skip = true;
-            }
-            return;
-        }
-        const field key = reg.m_from == kind::src
-            ? field::source
-            : (reg.m_from == kind::dst ? field::destination : field::port);
-
-        // nft can compare only the leading address bytes of a CIDR. The remaining
-        // bytes span their full range even when the comparison operand is a scalar.
-        const unsigned shift = key == field::port ? 0U : (4U - reg.m_len) * 8U;
-        const uint32_t first = low << shift;
-        if (reg.m_mask != UINT32_MAX) {
-            if (reg.m_from == kind::port || low != high || (first & ~reg.m_mask)) {
-                m_r.m_unknown = true;
-                return;
-            }
-            append_address(m_r, key, htonl(first), htonl(reg.m_mask), inverse);
-        } else {
-            m_r.m_matches.push_back(
-                {key, first, (high << shift) | ((UINT32_C(1) << shift) - 1U), inverse, {}});
-        }
     }
 
     // Apply one expression to this rule and its register state. An expression that cannot
@@ -531,6 +420,125 @@ struct expressions {
             m_r.m_unknown = true;
         }
     }
+
+private:
+    // Identify the source of a register value. An invalid slot has no value that the decoder
+    // can use in a comparison or as a TPROXY target.
+    enum class kind { invalid, src, dst, port, l4, family, iface, literal };
+
+    // Describe a value produced by a load or mask operation in this rule. Later expressions
+    // use its source and width to translate a comparison or read a TPROXY target.
+    struct reg {
+        // Source of the value held in this nftables register. The decoder uses it to recognize
+        // packet fields and immediate constants.
+        kind m_from = kind::invalid;
+
+        // Width of the register value in bytes. The decoder checks comparison widths and
+        // invalidates values that overlap a new register write.
+        size_t m_len = 0;
+
+        // Accumulated address mask in host byte order. The decoder applies bitwise masks before it
+        // converts an address comparison to a network prefix.
+        uint32_t m_mask = UINT32_MAX;
+
+        // View of a constant loaded by an immediate expression. TPROXY reads this constant when
+        // the rule supplies a target address or port.
+        bytes m_literal;
+    };
+
+    // Install a decoded value in its first 32-bit register slot. Invalidate every previous
+    // value that overlaps this write, including a value that starts in an earlier slot.
+    void store(uint32_t id, reg v)
+    {
+        const auto idx = slot(id);
+        const auto width = (v.m_len + 3U) / 4U;
+        require(v.m_len && width <= 4 && idx + width <= m_regs.size(),
+                "invalid nftables register width");
+        // A partial overwrite invalidates any overlapping value that began earlier.
+        for (size_t i = idx > 3 ? idx - 3 : 0; i < idx + width; ++i) {
+            if (i >= idx || i + (m_regs[i].m_len + 3U) / 4U > idx) {
+                m_regs[i] = reg {};
+            }
+        }
+        m_regs[idx] = v;
+    }
+
+    // Translate a register comparison with inclusive bounds and optional inversion. Record
+    // the packet condition, skip the rule if it excludes IPv4 TCP, or mark it unsupported.
+    void cmp(const reg &source, bytes lo, bytes hi, bool inverse)
+    {
+        if (m_r.m_verdict == action::capture) {
+            m_r.m_unknown = true;
+            return;
+        }
+        if (source.m_from == kind::iface) {
+            if (lo.m_n == 0 || lo.m_n > IFNAMSIZ || lo.m_n != hi.m_n ||
+                memcmp(lo.m_p, hi.m_p, lo.m_n)) {
+                m_r.m_unknown = true;
+                return;
+            }
+            const auto *nul = static_cast<const uint8_t *>(memchr(lo.m_p, 0, lo.m_n));
+            // The policy compiler uses an empty name to match all ingress interfaces.
+            if (!nul || nul == lo.m_p ||
+                std::any_of(nul, lo.m_p + lo.m_n, [](uint8_t b) { return b != 0; })) {
+                m_r.m_unknown = true;
+                return;
+            }
+            m_r.m_matches.push_back(
+                {field::interface, 0, 0, inverse,
+                 std::string(reinterpret_cast<const char *>(lo.m_p), nul - lo.m_p)});
+            return;
+        }
+        if (source.m_from == kind::invalid || source.m_from == kind::literal ||
+            lo.m_n != source.m_len || hi.m_n != source.m_len) {
+            m_r.m_unknown = true;
+            return;
+        }
+        const auto low = value(lo), high = value(hi);
+        require(low <= high, "invalid nftables range bounds");
+        if (source.m_from == kind::l4 || source.m_from == kind::family) {
+            const unsigned tcp =
+                source.m_from == kind::l4 ? unsigned(IPPROTO_TCP) : unsigned(NFPROTO_IPV4);
+            if (((tcp >= low && tcp <= high) == inverse)) {
+                m_r.m_skip = true;
+            }
+            return;
+        }
+        const field key = source.m_from == kind::src
+            ? field::source
+            : (source.m_from == kind::dst ? field::destination : field::port);
+
+        // nft can compare only the leading address bytes of a CIDR. The remaining
+        // bytes span their full range even when the comparison operand is a scalar.
+        const unsigned shift = key == field::port ? 0U : (4U - source.m_len) * 8U;
+        const uint32_t first = low << shift;
+        if (source.m_mask != UINT32_MAX) {
+            if (source.m_from == kind::port || low != high || (first & ~source.m_mask)) {
+                m_r.m_unknown = true;
+                return;
+            }
+            append_address(m_r, key, htonl(first), htonl(source.m_mask), inverse);
+        } else {
+            m_r.m_matches.push_back(
+                {key, first, (high << shift) | ((UINT32_C(1) << shift) - 1U), inverse, {}});
+        }
+    }
+
+    // Policy rule under construction for this sequence of nftables expressions. The decoder
+    // appends conditions and records the action here.
+    rule &m_r;
+
+    // Qualified table identifier for this rule. The decoder prefixes a jump destination with
+    // it so equal chain names in different tables remain distinct.
+    const std::string &m_table;
+
+    // Sixteen 32-bit register slots shared by the expressions in one rule. Register writes
+    // record a value at its first slot and invalidate overlapping values.
+    std::array<reg, 16> m_regs {};
+
+    // True after the decoder sees a terminating verdict or xtables TPROXY target. A later
+    // expression with behavior other than a counter makes this rule unsupported.
+    bool m_terminal = false;
 };
 } // namespace
 
