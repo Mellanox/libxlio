@@ -9,6 +9,7 @@
 
 #include "ring.h"
 #include "tcp_rx_steering.h"
+#include "util/rx_layout_capture.h"
 #include <memory>
 #include <unordered_set>
 #include "dev/net_device_table_mgr.h"
@@ -356,6 +357,8 @@ public:
 
     void accumulate_ring_stats(aggregated_ring_stats &agg) const override;
 
+    xlio_rx_layout::slot *get_rx_layout_capture() const { return m_rx_layout_capture; }
+
     bool m_active; /* State indicator */
 
     virtual mem_buf_desc_t *mem_buf_tx_get(ring_user_id_t id, bool b_block, pbuf_type type,
@@ -420,6 +423,7 @@ protected:
     // Non-owning pointer to the network device's registry. A simple ring sets this pointer
     // at construction and uses it to register and withdraw owners of transparent wire ports.
     l4_wire_port_claims *m_wire_port_claims = nullptr;
+    xlio_rx_layout::slot *m_rx_layout_capture;
     uint16_t m_vlan;
     bool m_flow_tag_enabled;
     const bool m_b_sysvar_eth_mc_l2_only_rules;
@@ -430,7 +434,7 @@ protected:
 private:
     // Fills the last cache line of the base class. The size check below requires the complete
     // ring_slave object to occupy a whole number of 64-byte cache lines.
-    uint8_t padding[50] = {};
+    uint8_t padding[42] = {};
 };
 
 static_assert(sizeof(ring_slave) % 64 == 0, "ring_slave size is not a multiple of cache line size");

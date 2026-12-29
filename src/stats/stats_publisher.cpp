@@ -8,10 +8,13 @@
 #include "config.h"
 #endif
 
-#include "stats/stats_data_reader.h"
-#include "core/util/xlio_stats.h"
-#include "core/sock/sock-redirect.h"
 #include "core/event/event_handler_manager.h"
+#include "core/sock/sock-redirect.h"
+#include "core/util/rx_layout_capture.h"
+#include "core/util/xlio_stats.h"
+#include "stats/stats_data_reader.h"
+#include <new>
+#include <sys/file.h>
 
 #define MODULE_NAME "STATS: "
 
@@ -27,6 +30,90 @@ static lock_spin g_lock_iomux("g_lock_iomux");
 static sh_mem_info_t g_sh_mem_info;
 static sh_mem_t *g_sh_mem;
 static sh_mem_t g_local_sh_mem;
+static xlio_rx_layout::region *g_rx_layout_region = nullptr;
+static int g_rx_layout_fd = -1;
+static char g_rx_layout_filename[PATH_MAX] = {};
+
+static void close_rx_capture()
+{
+    if (g_rx_layout_region) {
+        if (munmap(g_rx_layout_region, sizeof(xlio_rx_layout::region)) != 0) {
+            vlog_printf(VLOG_ERROR, "Failed to unmap RX capture: %s\n", strerror(errno));
+        }
+        g_rx_layout_region = nullptr;
+    }
+    if (g_rx_layout_fd >= 0) {
+        close(g_rx_layout_fd);
+        g_rx_layout_fd = -1;
+        if (!g_is_forked_child) {
+            unlink(g_rx_layout_filename);
+        }
+    }
+}
+
+static void open_rx_capture(const char *directory)
+{
+    int length = snprintf(g_rx_layout_filename, sizeof(g_rx_layout_filename), "%s/xliostat-rx.%d",
+                          directory, getpid());
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(g_rx_layout_filename)) {
+        vlog_printf(VLOG_ERROR, "RX capture filename is too long\n");
+        return;
+    }
+    // Create a new file with owner-only access. The mode argument does not
+    // change the permissions of an existing file, so do not reuse a path that
+    // another process created. Exclusive creation also rejects symbolic links.
+    // If creation fails, leave that path unchanged and keep capture disabled.
+    // Ordinary XLIO operation and statistics do not depend on this file.
+    g_rx_layout_fd =
+        open(g_rx_layout_filename, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (g_rx_layout_fd < 0) {
+        vlog_printf(VLOG_ERROR, "Cannot create RX capture %s; capture is disabled: %s\n",
+                    g_rx_layout_filename, strerror(errno));
+        return;
+    }
+    if (ftruncate(g_rx_layout_fd, sizeof(xlio_rx_layout::region)) != 0) {
+        vlog_printf(VLOG_ERROR, "Cannot size RX capture %s: %s\n", g_rx_layout_filename,
+                    strerror(errno));
+        close_rx_capture();
+        return;
+    }
+    void *address = mmap(nullptr, sizeof(xlio_rx_layout::region), PROT_READ | PROT_WRITE,
+                         MAP_SHARED, g_rx_layout_fd, 0);
+    if (address == MAP_FAILED) {
+        vlog_printf(VLOG_ERROR, "Cannot map RX capture %s: %s\n", g_rx_layout_filename,
+                    strerror(errno));
+        close_rx_capture();
+        return;
+    }
+    g_rx_layout_region = new (address) xlio_rx_layout::region;
+}
+
+// A viewer owns a separate open-file description and holds its lock for the
+// whole session. Our timer and registration path share a descriptor, so they
+// also need an in-process lock around probing, cancellation and unlocking.
+// Use the reader object's lock, which is reconstructed after fork.
+void stats_data_reader::reap_abandoned_rx_capture()
+{
+    std::lock_guard<lock_spin> lock(m_lock_data_map);
+    if (!g_rx_layout_region) {
+        return;
+    }
+    bool pending = false;
+    for (const auto &slot : g_rx_layout_region->slots) {
+        auto phase = xlio_rx_layout::state(slot.control.load(std::memory_order_relaxed));
+        pending |=
+            phase == xlio_rx_layout::phase::recording || phase == xlio_rx_layout::phase::ready;
+    }
+    if (!pending || flock(g_rx_layout_fd, LOCK_EX | LOCK_NB) != 0) {
+        return;
+    }
+    for (auto &slot : g_rx_layout_region->slots) {
+        xlio_rx_layout::cancel(slot);
+    }
+    if (flock(g_rx_layout_fd, LOCK_UN) != 0) {
+        vlog_printf(VLOG_ERROR, "Cannot unlock RX capture: %s\n", strerror(errno));
+    }
+}
 
 // statistic file
 FILE *g_stats_file = NULL;
@@ -83,6 +170,8 @@ void stats_data_reader::handle_timer_expired(void *ctx)
 {
     NOT_IN_USE(ctx);
 
+    reap_abandoned_rx_capture();
+    m_capture_gates.refresh();
     if (!should_write()) {
         return;
     }
@@ -147,6 +236,11 @@ void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xli
     mode_t saved_mode;
     const char *dir_path = safe_mce_sys().stats_shmem_dirname;
 
+    g_sh_mem_info.fd_sh_stats = -1;
+    g_sh_mem_info.filename_sh_stats[0] = '\0';
+    g_sh_mem_info.p_sh_stats = MAP_FAILED;
+    g_rx_layout_region = nullptr;
+
     g_p_stats_data_reader = new stats_data_reader();
 
     BULLSEYE_EXCLUDE_BLOCK_START
@@ -158,6 +252,7 @@ void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xli
     BULLSEYE_EXCLUDE_BLOCK_END
 
     shmem_size = SHMEM_STATS_SIZE(safe_mce_sys().stats_fd_num_monitor);
+    g_sh_mem_info.shmem_size = shmem_size;
     buf = malloc(shmem_size);
     if (buf == NULL) {
         goto shmem_error;
@@ -175,8 +270,6 @@ void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xli
         goto no_shmem;
     }
 
-    g_sh_mem_info.filename_sh_stats[0] = '\0';
-    g_sh_mem_info.p_sh_stats = MAP_FAILED;
     ret = snprintf(g_sh_mem_info.filename_sh_stats, sizeof(g_sh_mem_info.filename_sh_stats),
                    "%s/xliostat.%d", dir_path, getpid());
     if (!((0 < ret) && (ret < (int)sizeof(g_sh_mem_info.filename_sh_stats)))) {
@@ -200,9 +293,9 @@ void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xli
     ret = write(g_sh_mem_info.fd_sh_stats, buf, shmem_size);
 
     BULLSEYE_EXCLUDE_BLOCK_START
-    if (ret < 0) {
-        vlog_printf(VLOG_ERROR, "%s: Could not write to %s - %s\n", __func__,
-                    g_sh_mem_info.filename_sh_stats, strerror(errno));
+    if (ret < 0 || static_cast<size_t>(ret) != shmem_size) {
+        vlog_printf(VLOG_ERROR, "%s: Incomplete statistics write to %s (%d of %zu bytes)\n",
+                    __func__, g_sh_mem_info.filename_sh_stats, ret, shmem_size);
         goto no_shmem;
     }
     BULLSEYE_EXCLUDE_BLOCK_END
@@ -227,11 +320,10 @@ void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xli
     goto success;
 
 no_shmem:
-    if (g_sh_mem_info.p_sh_stats == MAP_FAILED) {
-        if (g_sh_mem_info.fd_sh_stats > 0) {
-            close(g_sh_mem_info.fd_sh_stats);
-            unlink(g_sh_mem_info.filename_sh_stats);
-        }
+    if (g_sh_mem_info.fd_sh_stats >= 0) {
+        close(g_sh_mem_info.fd_sh_stats);
+        unlink(g_sh_mem_info.filename_sh_stats);
+        g_sh_mem_info.fd_sh_stats = -1;
     }
 
     g_sh_mem_info.p_sh_stats = 0;
@@ -258,6 +350,10 @@ success:
     g_sh_mem->fd_dump = 0;
     g_sh_mem->fd_dump_log_level = STATS_FD_STATISTICS_LOG_LEVEL_DEFAULT;
 
+    if (g_sh_mem_info.p_sh_stats && g_sh_mem_info.p_sh_stats != MAP_FAILED) {
+        open_rx_capture(dir_path);
+    }
+
     // ReMap internal log level to ShMem area
     *p_p_xlio_log_level = &g_sh_mem->log_level;
     *p_p_xlio_log_details = &g_sh_mem->log_details_level;
@@ -280,14 +376,14 @@ shmem_error:
 
 void xlio_shmem_stats_close()
 {
+    close_rx_capture();
     if (g_sh_mem_info.p_sh_stats && g_sh_mem_info.p_sh_stats != MAP_FAILED) {
         __log_dbg("file '%s' fd %d shared memory at %p with %d max blocks",
                   g_sh_mem_info.filename_sh_stats, g_sh_mem_info.fd_sh_stats,
                   g_sh_mem_info.p_sh_stats, safe_mce_sys().stats_fd_num_monitor);
 
         BULLSEYE_EXCLUDE_BLOCK_START
-        if (munmap(g_sh_mem_info.p_sh_stats,
-                   SHMEM_STATS_SIZE(safe_mce_sys().stats_fd_num_monitor)) != 0) {
+        if (munmap(g_sh_mem_info.p_sh_stats, g_sh_mem_info.shmem_size) != 0) {
             vlog_printf(VLOG_ERROR,
                         "%s: file [%s] fd [%d] error while unmap shared memory at [%p]\n", __func__,
                         g_sh_mem_info.filename_sh_stats, g_sh_mem_info.fd_sh_stats,
@@ -297,8 +393,9 @@ void xlio_shmem_stats_close()
 
         g_sh_mem_info.p_sh_stats = MAP_FAILED;
 
-        if (g_sh_mem_info.fd_sh_stats) {
+        if (g_sh_mem_info.fd_sh_stats >= 0) {
             close(g_sh_mem_info.fd_sh_stats);
+            g_sh_mem_info.fd_sh_stats = -1;
         }
 
         if (!g_is_forked_child) {
@@ -310,7 +407,17 @@ void xlio_shmem_stats_close()
     g_sh_mem = NULL;
     g_p_vlogger_level = NULL;
     g_p_vlogger_details = NULL;
-    delete g_p_stats_data_reader;
+    // After fork(), the child does not reuse the parent's statistics reader.
+    // A parent thread may have held a reader lock when fork() copied the
+    // process memory. That thread does not exist in the child and cannot
+    // release the child's copy of the lock.
+    // Do not destroy the inherited reader or its locks in the child. Clear the
+    // pointer below so that child initialization can create a new reader. The
+    // inherited bookkeeping remains in the child's memory until process exit.
+    // Normal shutdown in the parent still deletes its reader.
+    if (!g_is_forked_child) {
+        delete g_p_stats_data_reader;
+    }
     g_p_stats_data_reader = NULL;
 }
 
@@ -372,9 +479,8 @@ void xlio_stats_instance_remove_socket_block(socket_stats_t *local_addr)
     // coverity - g_sh_mem->skt_inst_arr cannot be null
     /*BULLSEYE_EXCLUDE_BLOCK_START
     if (g_sh_mem->skt_inst_arr == NULL) {
-        vlog_printf(VLOG_ERROR,"%s:%d: g_sh_mem->instances_arr not init\n", __func__, __LINE__);
-        g_lock_skt_stats.unlock();
-        return;
+        vlog_printf(VLOG_ERROR,"%s:%d: g_sh_mem->instances_arr not init\n",
+    __func__, __LINE__); g_lock_skt_stats.unlock(); return;
     }
     BULLSEYE_EXCLUDE_BLOCK_END*/
 
@@ -496,9 +602,8 @@ void xlio_stats_instance_remove_ring_block(ring_stats_t *local_stats_addr)
     // coverity - g_sh_mem->ring_inst_arr cannot be null
     /*BULLSEYE_EXCLUDE_BLOCK_START
     if (g_sh_mem->ring_inst_arr == NULL) {
-        vlog_printf(VLOG_ERROR,"%s:%d: g_sh_mem->instances_arr not init\n", __func__, __LINE__);
-                g_lock_skt_stats.unlock();
-        return;
+        vlog_printf(VLOG_ERROR,"%s:%d: g_sh_mem->instances_arr not init\n",
+    __func__, __LINE__); g_lock_skt_stats.unlock(); return;
     }
     BULLSEYE_EXCLUDE_BLOCK_END*/
 
@@ -557,9 +662,8 @@ void xlio_stats_instance_remove_cq_block(cq_stats_t *local_stats_addr)
     // coverity - g_sh_mem->cq_inst_arr cannot be null
     /*BULLSEYE_EXCLUDE_BLOCK_START
     if (g_sh_mem->cq_inst_arr == NULL) {
-        vlog_printf(VLOG_ERROR,"%s:%d: g_sh_mem->instances_arr not init\n", __func__, __LINE__);
-                g_lock_skt_stats.unlock();
-        return;
+        vlog_printf(VLOG_ERROR,"%s:%d: g_sh_mem->instances_arr not init\n",
+    __func__, __LINE__); g_lock_skt_stats.unlock(); return;
     }
     BULLSEYE_EXCLUDE_BLOCK_END*/
 
@@ -798,4 +902,40 @@ void xlio_stats_instance_remove_epoll_block(iomux_func_stats_t *local_stats_addr
                 ep_func_stats);
     g_lock_iomux.unlock();
     return;
+}
+
+// Capture records are written directly by RX, never by the timer's memcpy map.
+xlio_rx_layout::slot *xlio_rx_layout::register_ring(uint32_t if_index)
+{
+    if (!g_rx_layout_region) {
+        return nullptr;
+    }
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        for (auto &slot : g_rx_layout_region->slots) {
+            if (register_slot(slot, if_index)) {
+                return &slot;
+            }
+        }
+        if (attempt == 0) {
+            g_p_stats_data_reader->reap_abandoned_rx_capture();
+        }
+    }
+    g_rx_layout_region->registration_failures.fetch_add(1, std::memory_order_relaxed);
+    return nullptr;
+}
+
+void xlio_rx_layout::register_gate(slot *source, std::atomic<uint64_t> &gate)
+{
+    if (source) {
+        if (!g_p_stats_data_reader->register_rx_capture_gate(source, gate)) {
+            vlog_printf(VLOG_ERROR, "Cannot bind RX capture gate to its ring slot\n");
+        }
+    }
+}
+
+void xlio_rx_layout::unregister_gate(std::atomic<uint64_t> &gate)
+{
+    if (g_p_stats_data_reader) {
+        g_p_stats_data_reader->unregister_rx_capture_gate(gate);
+    }
 }

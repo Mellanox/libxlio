@@ -17,6 +17,7 @@
 #include "utils/lock_wrapper.h"
 #include "core/event/timer_handler.h"
 #include "core/util/xlio_stats.h"
+#include "rx_capture_gate.h"
 
 typedef std::map<void *, std::pair<void *, int>> stats_read_map_t;
 
@@ -29,6 +30,12 @@ class stats_data_reader : public timer_handler {
 public:
     stats_data_reader();
     void handle_timer_expired(void *ctx);
+    void reap_abandoned_rx_capture();
+    bool register_rx_capture_gate(xlio_rx_layout::slot *source, std::atomic<uint64_t> &gate)
+    {
+        return m_capture_gates.add(source, gate);
+    }
+    void unregister_rx_capture_gate(std::atomic<uint64_t> &gate) { m_capture_gates.remove(gate); }
     void register_to_timer();
     void add_data_reader(void *local_addr, void *shm_addr, int size);
     void *pop_data_reader(void *local_addr);
@@ -36,6 +43,7 @@ public:
 private:
     void *m_timer_handler;
     stats_read_map_t m_data_map;
+    xlio_rx_layout::gate_registry m_capture_gates;
     lock_spin m_lock_data_map;
 };
 

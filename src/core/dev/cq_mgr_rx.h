@@ -12,6 +12,7 @@
 #include "dev/ib_ctx_handler.h"
 #include "util/sys_vars.h"
 #include "util/xlio_stats.h"
+#include "util/rx_layout_capture.h"
 #include "proto/mem_buf_desc.h"
 #include "proto/xlio_lwip.h"
 #include "xlio_extra.h"
@@ -55,6 +56,7 @@ public:
     virtual ~cq_mgr_rx();
 
     void configure(int cq_size);
+    void register_rx_capture();
 
     ibv_cq *get_ibv_cq_hndl() { return m_p_ibv_cq; }
     int get_channel_fd() { return m_comp_event_channel ? m_comp_event_channel->fd : 0; }
@@ -118,6 +120,13 @@ public:
     uint64_t get_n_rx_hw_pkt_drops() { return m_p_cq_stat->n_rx_hw_pkt_drops; }
 
 protected:
+    xlio_rx_layout::receive_context m_rx_analysis_context {};
+    inline __attribute__((always_inline)) bool rx_recording_requested() const
+    {
+        return xlio_rx_layout::recording_requested(m_rx_capture_gate);
+    }
+    void record_rx_sample(const mem_buf_desc_t *buffer, bool striding, const xlio_mlx5_cqe *cqe)
+        __attribute__((noinline, cold));
     /**
      * Poll the CQ that is managed by this object
      * @p_wce pointer to array where to save the wce in
@@ -151,7 +160,25 @@ protected:
     int m_debt = 0;
     const uint32_t m_n_sysvar_cq_poll_batch_max;
     const uint32_t m_n_sysvar_progress_engine_wce_max;
-    cq_stats_t *m_p_cq_stat;
+    // Keep these two members next to each other. Each member occupies 8 bytes
+    // on the supported 64-bit targets. The 16-byte alignment keeps the complete
+    // pair inside one 64-byte cache line.
+    //
+    // Both regular and striding RX read the statistics pointer immediately
+    // before they check the capture gate. Thus, the cache line that contains
+    // the gate is already needed for RX processing. The capture check does not
+    // need to read the separate shared-memory capture slot. Moving the gate
+    // to another cache line can add a memory access for every RX completion,
+    // including completions for which recording is disabled.
+    //
+    // A zero gate value disables recording. A nonzero value identifies the
+    // request generation that the publisher timer has enabled. The timer
+    // writes this gate only when the request changes. It does not access this
+    // CQ cache line during timer checks for an unchanged request.
+    // See stats/rx_capture_gate.h for the complete recording protocol, memory
+    // ordering requirements, and object lifetime requirements.
+    alignas(16) cq_stats_t *m_p_cq_stat;
+    std::atomic<uint64_t> m_rx_capture_gate {0};
     mem_buf_desc_t *m_p_next_rx_desc_poll = nullptr;
     uint32_t m_n_sysvar_rx_prefetch_bytes_before_poll;
     const uint32_t m_n_sysvar_rx_prefetch_bytes;
