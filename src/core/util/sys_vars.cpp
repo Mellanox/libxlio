@@ -1910,6 +1910,14 @@ void mce_sys_var::fixup_params()
     if (is_threads_mode()) {
         progress_engine_interval_msec = 0;
     }
+#if defined(DEFINED_ENVOY)
+    if (app.type == APP_ENVOY && progress_engine_interval_msec != MCE_CQ_DRAIN_INTERVAL_DISABLED) {
+        vlog_printf(VLOG_WARNING, "%s=%u is not supported with %s > 0. Disabling it.\n",
+                    SYS_VAR_PROGRESS_ENGINE_INTERVAL, progress_engine_interval_msec,
+                    SYS_VAR_ENVOY_WORKERS_NUM);
+        progress_engine_interval_msec = MCE_CQ_DRAIN_INTERVAL_DISABLED;
+    }
+#endif
 }
 
 void set_env_params()

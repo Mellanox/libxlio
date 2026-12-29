@@ -2454,7 +2454,7 @@ Tight event loops or busy-poll should disable (0).
 
 **Auto-modified by:** ultra_latency (0), latency (100),
 nginx/nginx_dpu (0), nvme_bf3 (0), worker threads mode (0),
-delegate TCP timers mode (0).
+delegate TCP timers mode (0), Envoy workers (always 0).
 
 **Monitoring:** In xlio_stats, "Drained max:" per ring.
 Consistently 0 = safe to disable. Consistently high = do not

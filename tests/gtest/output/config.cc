@@ -589,6 +589,34 @@ TEST_F(output, config_envoy_workers_env)
     ASSERT_NE(std::string::npos, text.find("[XLIO_ENVOY_WORKERS_NUM]")) << text;
     ASSERT_EQ(std::string::npos, text.find("mutually exclusive")) << text;
 }
+
+/**
+ * @test output.config_envoy_forces_periodic_drain_off
+ * @brief
+ *    Tests that a user-configured periodic drain is disabled for Envoy and that XLIO
+ *    reports the correction, on both configuration paths.
+ */
+TEST_F(output, config_envoy_forces_periodic_drain_off)
+{
+    check_file("config-envoy-periodic-drain.json",
+               {
+                   // clang-format off
+            "Periodic drain interval (msec) 0 (Disabled)               [performance.completion_queue.periodic_drain_msec, Reason: Auto-corrected (Not supported with applications.envoy.workers_num > 0)]"
+                   // clang-format on
+               });
+
+    exec_cmd_to_file("XLIO_USE_NEW_CONFIG=0 XLIO_ENVOY_WORKERS_NUM=4 "
+                     "XLIO_PROGRESS_ENGINE_INTERVAL=20 ls",
+                     m_output_file);
+    std::string text = read_file(m_output_file);
+    ASSERT_NE(std::string::npos,
+              text.find("0 (Disabled)               [XLIO_PROGRESS_ENGINE_INTERVAL]"))
+        << text;
+    ASSERT_NE(std::string::npos,
+              text.find("XLIO_PROGRESS_ENGINE_INTERVAL=20 is not supported with "
+                        "XLIO_ENVOY_WORKERS_NUM > 0"))
+        << text;
+}
 #endif /* DEFINED_ENVOY */
 
 #if defined(DEFINED_NGINX)
