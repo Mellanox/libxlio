@@ -8,6 +8,10 @@
 #include "config.h"
 #endif
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "stats/stats_data_reader.h"
 #include "core/util/xlio_stats.h"
 #include "core/sock/sock-redirect.h"
@@ -138,6 +142,25 @@ void write_version_details_to_shmem(version_info_t *p_ver_info)
     p_ver_info->xlio_lib_rel = PRJ_LIBRARY_RELEASE;
 }
 
+// Create a fresh statistics file. O_EXCL means an existing name, including a symbolic link, is
+// never opened. A leftover of this user from an earlier run with the same pid is removed and the
+// file recreated; any other existing name is left as is (a process in another container can share
+// the pid and still use its own file, so it is not touched).
+// Returns the file descriptor, or -1 with errno set. EEXIST: the name exists and is not a plain
+// file of this user.
+static int open_stats_file(const char *filename)
+{
+    const mode_t mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+    struct stat st;
+
+    int fd = open(filename, O_CREAT | O_EXCL | O_RDWR, mode);
+    if (fd < 0 && errno == EEXIST && lstat(filename, &st) == 0 && S_ISREG(st.st_mode) &&
+        st.st_uid == geteuid() && unlink(filename) == 0) {
+        fd = open(filename, O_CREAT | O_EXCL | O_RDWR, mode);
+    }
+    return fd;
+}
+
 void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xlio_log_details)
 {
     void *buf = NULL;
@@ -185,17 +208,21 @@ void xlio_shmem_stats_open(vlog_levels_t **p_p_xlio_log_level, uint8_t **p_p_xli
         goto no_shmem;
     }
     saved_mode = umask(0);
-    g_sh_mem_info.fd_sh_stats = open(g_sh_mem_info.filename_sh_stats, O_CREAT | O_RDWR,
-                                     S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+    g_sh_mem_info.fd_sh_stats = open_stats_file(g_sh_mem_info.filename_sh_stats);
     umask(saved_mode);
 
-    BULLSEYE_EXCLUDE_BLOCK_START
     if (g_sh_mem_info.fd_sh_stats < 0) {
-        vlog_printf(VLOG_ERROR, "%s: Could not open %s %s\n", __func__,
-                    g_sh_mem_info.filename_sh_stats, strerror(errno));
+        if (errno == EEXIST) {
+            vlog_printf(VLOG_WARNING,
+                        "Cannot replace the existing file %s. " PRODUCT_NAME
+                        " statistics are not shared and xlio_stats will not show this process\n",
+                        g_sh_mem_info.filename_sh_stats);
+        } else {
+            vlog_printf(VLOG_ERROR, "%s: Could not open %s %s\n", __func__,
+                        g_sh_mem_info.filename_sh_stats, strerror(errno));
+        }
         goto no_shmem;
     }
-    BULLSEYE_EXCLUDE_BLOCK_END
 
     ret = write(g_sh_mem_info.fd_sh_stats, buf, shmem_size);
 

@@ -1496,6 +1496,25 @@ bool check_if_process_running(char *pid_str)
     return false;
 }
 
+// Accept the file only if it is a plain file with a single name, owned by the target process, or
+// by root for a process that started as root and later changed its user (for example an nginx
+// worker).
+static bool is_stats_file_of_process(int fd, int pid)
+{
+    char proc_dir[FILE_NAME_MAX_SIZE];
+    struct stat st_file;
+    struct stat st_proc;
+
+    if (fstat(fd, &st_file) != 0 || !S_ISREG(st_file.st_mode) || st_file.st_nlink != 1) {
+        return false;
+    }
+    snprintf(proc_dir, sizeof(proc_dir), "/proc/%d", pid);
+    if (stat(proc_dir, &st_proc) != 0) {
+        return false;
+    }
+    return st_file.st_uid == st_proc.st_uid || st_file.st_uid == 0;
+}
+
 bool check_if_process_running(int pid)
 {
     char pid_str[MAX_BUFF_SIZE] = {0};
@@ -2287,15 +2306,18 @@ int init_print_process_stats(sh_mem_info_t &sh_mem_info)
     sprintf(sh_mem_info.filename_sh_stats, "%s/xliostat.%d", user_params.xlio_stats_path.c_str(),
             pid);
 
-    if (user_params.write_auth) { // S_IRUSR | S_IWUSR | S_IRGRP
-        sh_mem_info.fd_sh_stats =
-            open(sh_mem_info.filename_sh_stats, O_RDWR, __S_IREAD | __S_IWRITE | S_IROTH);
-    } else {
-        sh_mem_info.fd_sh_stats = open(sh_mem_info.filename_sh_stats, O_RDONLY);
-    }
+    // Do not open the file through a symbolic link.
+    sh_mem_info.fd_sh_stats = open(sh_mem_info.filename_sh_stats,
+                                   (user_params.write_auth ? O_RDWR : O_RDONLY) | O_NOFOLLOW);
 
     if (sh_mem_info.fd_sh_stats < 0) {
         log_err(PRODUCT_NAME " statistics data for process id %d not found\n", pid);
+        return 1;
+    }
+    if (!is_stats_file_of_process(sh_mem_info.fd_sh_stats, pid)) {
+        log_err("%s is not a statistics file of process id %d\n", sh_mem_info.filename_sh_stats,
+                pid);
+        close(sh_mem_info.fd_sh_stats);
         return 1;
     }
     sh_mem_info.p_sh_stats =
