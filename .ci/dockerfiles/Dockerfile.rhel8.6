@@ -14,16 +14,45 @@ RUN echo "${_LOGIN} ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers && \
     chown -R ${_LOGIN} ${_HOME} && \
     mkdir /build && chown -R ${_LOGIN} /build
 
+FROM core as llvm
+ARG LLVM_VERSION=22.1.8
+ARG LLVM_SHA256=922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888
+ARG LLVM_JOBS=8
+
+RUN yum install -y gcc-c++ cmake ninja-build python3 curl xz && \
+    curl -fsSL -o /tmp/llvm.tar.xz \
+    https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-project-${LLVM_VERSION}.src.tar.xz && \
+    echo "${LLVM_SHA256}  /tmp/llvm.tar.xz" | sha256sum -c - && \
+    mkdir /tmp/llvm && tar -xJf /tmp/llvm.tar.xz -C /tmp/llvm --strip-components=1 && \
+    cmake -G Ninja -S /tmp/llvm/llvm -B /tmp/llvm/build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr/local \
+    -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra" \
+    -DLLVM_TARGETS_TO_BUILD=X86 \
+    -DLLVM_DISTRIBUTION_COMPONENTS="clang;clang-resource-headers;clang-tidy" \
+    -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+    -DLLVM_PARALLEL_LINK_JOBS=1 && \
+    DESTDIR=/llvm ninja -C /tmp/llvm/build -j ${LLVM_JOBS} install-distribution
+
+
 FROM core as static
 ARG _LOGIN=svc-nbu-swx-media
+ARG GCC_TOOLSET=15
+
+COPY --from=llvm /llvm/usr/local/ /usr/local/
 
 RUN yum makecache && \
-    yum install -y cmake yum-utils clang-tools-extra sudo curl autoconf automake make libtool \
+    yum install -y cmake yum-utils sudo curl autoconf automake make libtool gcc-toolset-${GCC_TOOLSET}-gcc-c++ \
     libnl3-devel libnl3 rdma-core-devel rdma-core openssl-devel bc && \
     yum-config-manager --add-repo https://archives.fedoraproject.org/pub/archive/epel/7/x86_64/ && \
     yum --nogpgcheck install -y cppcheck && \
     yum install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-8.noarch.rpm && \
     yum install -y csbuild && \
+    # csclng pulls the clang RPM, which follows AppStream; drop it so csbuild runs the pinned clang
+    rpm -e --nodeps clang && \
+    # use the gcc-toolset headers, as the RHEL clang does
+    echo "--gcc-install-dir=/opt/rh/gcc-toolset-${GCC_TOOLSET}/root/usr/lib/gcc/x86_64-redhat-linux/${GCC_TOOLSET}" | \
+    tee /usr/local/bin/clang.cfg > /usr/local/bin/clang++.cfg && \
     yum clean all
 
 RUN pip3 install -U pip --no-cache-dir \
