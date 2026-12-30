@@ -1397,6 +1397,14 @@ void sys_var_configurator::configure_after_user_settings()
             change_reason::AutoCorrected,
             "Working in threads mode:" + std::string(CONFIG_VAR_WORKER_THREADS.name) + " > 0");
     }
+#if defined(DEFINED_ENVOY)
+    if (m_sys_vars.app.type == APP_ENVOY) {
+        m_runtime_registry.set_value(
+            CONFIG_VAR_PROGRESS_ENGINE_INTERVAL,
+            static_cast<int64_t>(MCE_CQ_DRAIN_INTERVAL_DISABLED), change_reason::AutoCorrected,
+            std::string("Not supported with ") + CONFIG_VAR_ENVOY_WORKERS_NUM.name + " > 0");
+    }
+#endif
 
     // From main.cpp
     if (m_sys_vars.ring_allocation_logic_rx == RING_LOGIC_PER_USER_ID) {
