@@ -232,6 +232,7 @@ function run_ci_profiles()
 # the gtest binary rebuilt with EXTRA_API_ENABLED.
 gtest_runs=(
     r2c-full-ipv4 rto-floor-max-ipv4 r2c-default-ipv6 delegate-ipv4 delegate-ipv6
+    deferred-close-ipv4
 )
 gtest_extra_api_runs=(
     extra-ipv4 extra-ipv6 ultra-ipv4 ultra-ipv6 ultra-full-sq-ipv4

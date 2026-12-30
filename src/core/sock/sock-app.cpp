@@ -245,7 +245,7 @@ static int init_worker(int worker_id, int listen_fd)
                 app_logerr("prepareListen error");
                 child_sock_fd_api = nullptr;
             } else if (ret > 0) { // Pass-through
-                handle_close(child_sock_fd_api->get_fd(), false, true);
+                handle_close(child_sock_fd_api->get_fd(), close_reason::PASSTHROUGH);
                 child_sock_fd_api = nullptr;
             } else {
                 app_logdbg("Prepare listen successfully offloaded");

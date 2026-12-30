@@ -25,7 +25,10 @@ import xml.etree.ElementTree as ET
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = SOURCE_ROOT / 'tests/gtest/config'
 # The reconnect regression requires worker mode.
-BASIC_FILTER = '-xlio*:ultra*:tcp_event.rdhup_worker_rejected_reconnect:*worker_thread_only*'
+BASIC_FILTER = ('-xlio*:ultra*:tcp_event.rdhup_worker_rejected_reconnect:*worker_thread_only*:'
+                # It leaves a TIME_WAIT socket that holds XLIO ring memory in the gtest process,
+                # so it runs only in the deferred-close profile.
+                'sock_fd_ownership.connected_close_releases_port')
 # This test previously skipped itself when the legacy delegate env var was set.
 DELEGATE_FILTER = (BASIC_FILTER + ':'
                    '*tcp_with_fifo.accepted_socket_inherits_the_setsockopt_param*')
@@ -82,6 +85,7 @@ PROFILES = {
                                    'test-passthrough-rules-wt'),
     'passthrough-rules-r2c': Profile('passthrough-rules-r2c.json', PASSTHROUGH_FILTER,
                                     'test-passthrough-rules-r2c'),
+    'deferred-close': Profile('deferred-close.json', 'sock_fd_ownership.*', 'test-deferred-close'),
 }
 
 

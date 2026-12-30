@@ -197,7 +197,7 @@ void entity_context::connect_socket_job(const job_desc &job)
             int fd = sock->get_fd();
             /* copy before handle_close may destroy sock */
             sock_addr peer = sock->get_peername();
-            handle_close(fd, false, true);
+            handle_close(fd, close_reason::PASSTHROUGH);
             SYSCALL(connect, fd, peer.get_p_sa(), peer.get_socklen());
             return;
         }
