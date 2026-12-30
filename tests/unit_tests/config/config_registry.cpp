@@ -370,6 +370,26 @@ TEST(config, parse_uint32_decimal_is_strict_and_overflow_safe)
     }
 }
 
+TEST(config, ring_tx_bufs_compensate_requires_a_power_of_two)
+{
+    const auto load_batch_size = [](uint32_t batch_size) {
+        const std::string json = R"({"performance":{"rings":{"tx":{"ring_tx_bufs_compensate":)" +
+            std::to_string(batch_size) + "}}}}";
+        conf_file_writer json_config(json.c_str());
+        std::queue<std::unique_ptr<loader>> loaders;
+        loaders.push(std::make_unique<json_loader>(json_config.get()));
+        config_registry registry(std::move(loaders), json_descriptor_provider().load_descriptors());
+        return registry.get_value<int64_t>("performance.rings.tx.ring_tx_bufs_compensate");
+    };
+
+    // Check both valid endpoints and a non-power of two within the range.
+    EXPECT_EQ(1, load_batch_size(1));
+    EXPECT_EQ(1U << 30, load_batch_size(1U << 30));
+    EXPECT_THROW(load_batch_size(0), xlio_exception);
+    EXPECT_THROW(load_batch_size(7), xlio_exception);
+    EXPECT_THROW(load_batch_size(1U << 31), xlio_exception);
+}
+
 TEST(config, config_registry_pattern_transformer_applied)
 {
     conf_file_writer json_config(

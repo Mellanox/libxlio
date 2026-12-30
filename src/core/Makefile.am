@@ -66,7 +66,11 @@ libxlio_la_LIBADD = \
 dist_noinst_DATA = config/descriptor_providers/xlio_config_schema.json
 
 libxlio_la_SOURCES := \
-	dev/allocator.cpp \
+	dev/xlio_allocator.cpp \
+	dev/xlio_registrator.cpp \
+	dev/xlio_allocator_hw.cpp \
+	dev/xlio_heap.cpp \
+	dev/xlio_allocator_heap.cpp \
 	dev/buffer_pool.cpp \
 	dev/cq_mgr_rx.cpp \
 	dev/cq_mgr_rx_regrq.cpp \
@@ -186,6 +190,7 @@ libxlio_la_SOURCES := \
 	util/blocking_wait_sock.cpp \
 	util/match.cpp \
 	util/utils.cpp \
+	util/file_utils.cpp \
 	util/instrumentation.cpp \
 	util/vm_detection.cpp \
 	util/sys_vars.cpp \
@@ -232,8 +237,13 @@ libxlio_la_SOURCES := \
 	libxlio.c \
 	main.cpp \
 	\
-	dev/allocator.h \
+	dev/xlio_allocator.h \
+	dev/xlio_registrator.h \
+	dev/xlio_allocator_hw.h \
+	dev/xlio_heap.h \
+	dev/xlio_allocator_heap.h \
 	dev/buffer_pool.h \
+	dev/tx_buffer_cache.h \
 	dev/cq_mgr_rx.h \
 	dev/cq_mgr_rx_inl.h \
 	dev/cq_mgr_rx_regrq.h \

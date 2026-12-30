@@ -79,8 +79,8 @@ ring_slave::ring_slave(int if_index, ring *parent, bool use_locks)
         m_p_ring_stat->p_ring_master = m_parent;
     }
 
-    m_tx_pool.set_id("ring_slave (%p) : m_tx_pool", this);
-    m_zc_pool.set_id("ring_slave (%p) : m_zc_pool", this);
+    m_tx_pool.buffers.set_id("ring_slave (%p) : m_tx_pool", this);
+    m_zc_pool.buffers.set_id("ring_slave (%p) : m_zc_pool", this);
 
     xlio_stats_instance_create_ring_block(m_p_ring_stat.get());
 
@@ -103,9 +103,9 @@ ring_slave::~ring_slave()
         xlio_stats_instance_remove_ring_block(m_p_ring_stat.get());
     }
 
-    /* Release TX buffer poll */
-    g_buffer_pool_tx->put_buffers_thread_safe(&m_tx_pool, m_tx_pool.size());
-    g_buffer_pool_zc->put_buffers_thread_safe(&m_zc_pool, m_zc_pool.size());
+    // The caches can each contain a final partial batch.
+    g_buffer_pool_tx->drain_clean_buffers_thread_safe(m_tx_pool.buffers);
+    g_buffer_pool_zc->drain_clean_buffers_thread_safe(m_zc_pool.buffers);
 }
 
 void ring_slave::print_val()
@@ -1569,21 +1569,15 @@ void ring_slave::accumulate_ring_stats(aggregated_ring_stats &agg) const
     agg.total_rx_tls_auth_fail += m_p_ring_stat->n_rx_tls_auth_fail;
 }
 
-bool ring_slave::request_more_tx_buffers(pbuf_type type, uint32_t count, uint32_t lkey)
+// Refill one cache and report the actual number of descriptors transferred.
+uint32_t ring_slave::request_more_tx_buffers(pbuf_type type, uint32_t count, uint32_t lkey)
 {
-    bool res;
-
-    ring_logfuncall("Allocating additional %d buffers for internal use", count);
-
-    if (type == PBUF_ZEROCOPY) {
-        res = g_buffer_pool_zc->get_buffers_thread_safe(m_zc_pool, this, count, lkey);
-    } else {
-        res = g_buffer_pool_tx->get_buffers_thread_safe(m_tx_pool, this, count, lkey);
-    }
-    if (!res) {
+    ring_logfuncall("Allocating additional %u buffers for internal use", count);
+    const uint32_t fetched = type == PBUF_ZEROCOPY
+        ? m_zc_pool.refill(*g_buffer_pool_zc, this, count, lkey, m_p_ring_stat->n_zc_num_bufs)
+        : m_tx_pool.refill(*g_buffer_pool_tx, this, count, lkey, m_p_ring_stat->n_tx_num_bufs);
+    if (!fetched) {
         ring_logfunc("Out of mem_buf_desc from TX free pool for internal object pool");
-        return false;
     }
-
-    return true;
+    return fetched;
 }

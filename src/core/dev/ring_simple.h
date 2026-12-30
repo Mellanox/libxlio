@@ -289,8 +289,11 @@ protected:
 
 private:
     lock_mutex m_lock_ring_tx_buf_wait;
-    uint32_t m_tx_num_bufs = 0U;
-    uint32_t m_zc_num_bufs = 0U;
+    // Cache the fixed refill and return settings during construction. Buffer returns
+    // also run during teardown and must not call the lazy configuration accessor.
+    // The configured batch size is a positive power of two for both TX caches.
+    const uint32_t m_tx_batch_size;
+    const uint32_t m_tx_bufs_reuse_factor;
     uint32_t m_tx_num_wr = 0U;
     uint32_t m_missing_buf_ref_count = 0U;
     uint32_t m_tx_lkey = 0U; // this is the registered memory lkey for a given specific device for

@@ -19,15 +19,8 @@
 
 /*
  * mapping.cpp is linked into this hardware-free unit-test target. Stub only
- * memory registration and logging, which are outside the cache policy under
- * test.
+ * memory registration, which is outside the cache policy under test.
  */
-vlog_levels_t g_vlogger_level = VLOG_NONE;
-
-void vlog_output(vlog_levels_t, const char *, ...)
-{
-}
-
 xlio_registrator::xlio_registrator()
 {
 }
@@ -279,8 +272,7 @@ TEST(mapping_cache_test, concurrent_shared_mapping_survives_eviction)
     while (failure.load(std::memory_order_relaxed) == 0) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= minimum_deadline &&
-            shared_acquisitions.load(std::memory_order_relaxed) >=
-                required_shared_acquisitions &&
+            shared_acquisitions.load(std::memory_order_relaxed) >= required_shared_acquisitions &&
             get_eviction_count() >= required_evictions) {
             break;
         }
@@ -298,8 +290,7 @@ TEST(mapping_cache_test, concurrent_shared_mapping_survives_eviction)
     const auto elapsed = std::chrono::steady_clock::now() - start_time;
     EXPECT_EQ(0U, failure.load(std::memory_order_relaxed));
     EXPECT_GE(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(), 1000);
-    EXPECT_GE(shared_acquisitions.load(std::memory_order_relaxed),
-              required_shared_acquisitions);
+    EXPECT_GE(shared_acquisitions.load(std::memory_order_relaxed), required_shared_acquisitions);
     EXPECT_GT(eviction_acquisitions.load(std::memory_order_relaxed), 0U);
     EXPECT_GE(get_eviction_count(), required_evictions);
     for (size_t thread_index = 0; thread_index < thread_count; ++thread_index) {
