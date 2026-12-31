@@ -58,14 +58,15 @@ void rfs_uc::prepare_flow_spec()
 
     if (m_flow_tuple.get_src_port() || !m_flow_tuple.get_src_ip().is_anyaddr()) {
         // Set priority of 5-tuple to be higher than 3-tuple
-        // to make sure 5-tuple have higher priority.
         m_priority = 1;
     } else if (safe_mce_sys().worker_threads != 0) {
         // TCP listen socket - Threads mode
         prepare_flow_spec_worker_thread_mode();
     }
 #if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
-    else if (g_p_app->type != APP_NONE && g_p_app->get_worker_id() >= 0) {
+    else if (g_p_app->type != APP_NONE) {
+        const int worker_id = g_p_app->get_worker_id();
+
         // Per-worker UDP steering applies to Nginx only: the UDP reuse-port map exists in Nginx
         // builds and is populated by the Nginx socket flow; Envoy UDP listeners are not steered
         // per worker.
@@ -75,17 +76,13 @@ void rfs_uc::prepare_flow_spec()
             g_map_udp_resue_port.count(((uint32_t)m_flow_tuple.get_family() << 16) |
                                        ntohs(m_flow_tuple.get_dst_port())) != 0;
 #endif
-        if (m_flow_tuple.get_protocol() != PROTO_UDP || nginx_udp_reuse_port_steering) {
-            int src_port;
-            if (g_p_app->add_second_4t_rule) {
-                src_port = g_p_app->workers_num + g_p_app->get_worker_id();
-            } else {
-                src_port = g_p_app->get_worker_id();
-            }
+        if (worker_id >= 0 &&
+            (m_flow_tuple.get_protocol() != PROTO_UDP || nginx_udp_reuse_port_steering)) {
+            m_app_worker_id = worker_id;
 
             m_match_mask.src_port =
                 static_cast<uint16_t>((g_p_app->workers_pow2 * SRC_PORT_STRIDE) - 2);
-            m_match_value.src_port = static_cast<uint16_t>(src_port * SRC_PORT_STRIDE);
+            m_match_value.src_port = static_cast<uint16_t>(m_app_worker_id * SRC_PORT_STRIDE);
 
             m_priority = 1;
             rfs_logdbg("sp_tcp_udp->val.src_port: %d p_tcp_udp->mask.src_port %d \n",
@@ -119,6 +116,11 @@ void rfs_uc::prepare_flow_spec_secondary_rule()
 {
 
     int src_port = safe_mce_sys().worker_threads + m_steering_index;
+#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
+    if (m_app_worker_id >= 0) {
+        src_port = g_p_app->workers_num + m_app_worker_id;
+    }
+#endif
 
     // We use the same m_match_mask as the first rule.
     m_match_value.src_port = static_cast<uint16_t>(src_port * SRC_PORT_STRIDE);
@@ -126,6 +128,12 @@ void rfs_uc::prepare_flow_spec_secondary_rule()
 
 bool rfs_uc::if_secondary_rule_needed()
 {
+#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
+    if (m_app_worker_id >= 0) {
+        // The first workers also serve the source port buckets which no worker owns
+        return (m_app_worker_id < (g_p_app->workers_pow2 % g_p_app->workers_num));
+    }
+#endif
 
     if (safe_mce_sys().worker_threads == 0) {
         return false;

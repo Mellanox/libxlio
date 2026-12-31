@@ -48,8 +48,9 @@ inline void rfs::filter_keep_attached(shared_match_map::iterator &filter_iter)
         return;
     }
 
-    // save ibv_flow rule only for filter
+    // save ibv_flow rules only for filter
     filter_iter->second.m_rule.rfs_rule_holder = m_rfs_flow;
+    filter_iter->second.m_rule.rfs_rule_secondary_holder = m_rfs_rule_secondary;
     rfs_logdbg("filter_keep_attached copying rfs_flow, Tag: %" PRIu32
                ", Flow: %s, Ptr: %p, Counter: %d",
                m_flow_tag_id, m_flow_tuple.to_str().c_str(), m_rfs_flow,
@@ -90,6 +91,7 @@ inline void rfs::prepare_filter_detach(int &filter_counter, bool decrease_counte
         rfs_logerr("our assumption that there should be only one rule for filter group is wrong");
     } else if (filter_iter->second.m_rule.rfs_rule_holder) {
         m_rfs_flow = filter_iter->second.m_rule.rfs_rule_holder;
+        m_rfs_rule_secondary = filter_iter->second.m_rule.rfs_rule_secondary_holder;
         rfs_logdbg("prepare_filter_detach copying rfs_flow, Tag: %" PRIu32
                    ", Flow: %s, Ptr: %p, Counter: %d",
                    m_flow_tag_id, m_flow_tuple.to_str().c_str(), m_rfs_flow,
@@ -230,38 +232,26 @@ bool rfs::attach_flow(sockinfo *sink)
 
     // We also check if this is the FIRST sink so we need to call ibv_attach_flow
     if ((m_n_sinks_list_entries == 0) && (!m_b_tmp_is_attached) && (filter_counter == 1)) {
-        if (!create_flow()) {
-            return false;
-        }
-        filter_keep_attached(filter_iter);
-        if (if_secondary_rule_needed()) {
+        bool created = create_flow();
+        if (created && if_secondary_rule_needed()) {
+            // m_match_value must describe the primary rule if the rules are created again
+            const dpcp::match_params primary_match_value = m_match_value;
             prepare_flow_spec_secondary_rule();
-            if (!create_flow()) {
-                return false;
+            created = create_flow();
+            m_match_value = primary_match_value;
+            if (!created) {
+                destroy_flow(nullptr);
             }
+        }
+        // The filter group owns both rules: they must outlive this rfs
+        filter_keep_attached(filter_iter);
+        if (!created) {
+            return false;
         }
     } else {
         rfs_logdbg("rfs: Joining existing flow");
-#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
-        if (g_p_app->type != APP_NONE && g_p_app->add_second_4t_rule) {
-            // This is second 4 tuple rule for the same worker (when number
-            // of workers is not power of two)
-            if (unlikely(!create_flow())) {
-                rfs_logwarn("Failed to create second rule for worker: %d",
-                            g_p_app->get_worker_id());
-            } else {
-                rfs_logdbg("Added second rule to worker: %d", g_p_app->get_worker_id());
-            }
-        }
-#endif
     }
 
-#if defined(DEFINED_NGINX) || defined(DEFINED_ENVOY)
-    // The second partition adds hardware to the same existing worker registration.
-    if (g_p_app->type != APP_NONE && g_p_app->add_second_4t_rule) {
-        return true;
-    }
-#endif
     if (sink) {
         ret = add_sink(sink);
     } else {

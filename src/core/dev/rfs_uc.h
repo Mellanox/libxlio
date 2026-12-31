@@ -33,6 +33,9 @@ protected:
 
     // RSS child listen socket - Threads mode parameter
     int m_steering_index = -1; // -1 means not a rss_child listen socket
+
+    // Nginx/Envoy worker which owns the per-worker rule, -1 means no such rule
+    int m_app_worker_id = -1;
 };
 
 #endif /* RFS_UC_H */
