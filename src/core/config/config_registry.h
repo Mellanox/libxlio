@@ -19,6 +19,7 @@
 #include <queue>
 #include <string>
 #include <type_traits>
+#include <typeindex>
 #include <vector>
 
 /**
@@ -105,6 +106,13 @@ public:
     std::experimental::any get_value_as_any(const std::string &key) const;
 
     const config_descriptor &get_config_descriptor() const { return m_config_descriptor; }
+
+    /**
+     * @brief Gets the configuration type name of a stored value type
+     * @param type Type of a stored value
+     * @return Type name, e.g. "string" or "array"
+     */
+    static std::string get_user_friendly_type_name(const std::type_index &type);
 
 private:
     // Holds all values set by config file / inline config

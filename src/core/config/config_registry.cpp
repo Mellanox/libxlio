@@ -13,7 +13,7 @@
 #include <numeric>
 #include <fstream>
 
-static std::string get_user_friendly_type_name(const std::type_index &type)
+std::string config_registry::get_user_friendly_type_name(const std::type_index &type)
 {
     if (type == typeid(int64_t)) {
         return "integer";
