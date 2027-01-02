@@ -751,6 +751,8 @@ private:
     // backlog. Release the accelerated rules if kernel listen() fails. The caller holds the
     // connection lock on entry. Ring attachment releases it temporarily and takes it again.
     int install_listen_rules(int backlog);
+    // Release the accelerated receive rules of a listen() attempt.
+    void remove_listen_rules();
 
     // True for the child of a passive open. A transparent child uses this information to look
     // up the route from the original service address back to the client before sending SYN-ACK.

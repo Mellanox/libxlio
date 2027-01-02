@@ -32,7 +32,7 @@ void sockinfo_tcp_listen_context::increment_error_counter()
         std::lock_guard<std::mutex> lock(m_ready_mutex);
         m_sockinfo_tcp_listen_error_counter.fetch_add(1);
     }
-    // Wake up parent immediately on any error
+    // Wake up parent to check if all children reported
     m_ready_condition.notify_one();
 }
 
@@ -47,12 +47,12 @@ bool sockinfo_tcp_listen_context::wait_for_rss_children_ready()
 {
     // std::condition_variable works only with std::unique_lock<std::mutex>
     std::unique_lock<std::mutex> lock(m_ready_mutex);
-    // Wait until either:
-    // 1. ALL children are ready (finish_counter == rss_children_size), OR
-    // 2. At least 1 error occurred (error_counter > 0)
+    // Wait until ALL children reported a result (finish or error). A child that reports
+    // after the wait would corrupt the counters of the next wait.
     // Each child wakes up parent, parent checks condition, goes back to wait if not met
     m_ready_condition.wait(lock, [this] {
-        return get_finish_counter() == get_listen_rss_children_size() || get_error_counter() > 0;
+        return size_t {get_finish_counter()} + get_error_counter() ==
+            get_listen_rss_children_size();
     });
     return true; // Condition was met
 }
