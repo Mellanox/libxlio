@@ -2314,18 +2314,20 @@ EXPORT_SYMBOL pid_t XLIO_SYMBOL(fork)(void)
     }
 
 #if defined(DEFINED_NGINX)
-    static int worker_index = -1;
-    if (g_p_app && g_p_app->type == APP_NGINX && (g_p_app->get_worker_id() == -1)) {
-        /* This section is actual for parent process only */
-        if (!g_p_app->workers.pop_unused_worker_id(worker_index)) {
-            if (worker_index < g_p_app->workers_num) {
-                worker_index++;
-            } else {
-                srdr_logerr("Cannot fork: number of running worker processes are at configured "
-                            "maximum (%d)",
-                            g_p_app->workers_num);
-                errno = ENOMEM;
-                return -1;
+    /* Worker id of the child. The master gives each child a free id; a worker
+     * passes its own id to its children. */
+    int worker_id = -1;
+    bool is_nginx_master = false;
+    if (g_p_app && g_p_app->type == APP_NGINX) {
+        worker_id = g_p_app->get_worker_id();
+        is_nginx_master = (worker_id == -1);
+        if (is_nginx_master) {
+            worker_id = g_p_app->workers.reserve_worker_id(g_p_app->workers_num);
+            if (worker_id < 0) {
+                /* Reload or a cache helper: the fork must not fail */
+                srdr_logwarn("All %d worker ids are in use: the child process gets no worker "
+                             "id and its listen sockets are not offloaded",
+                             g_p_app->workers_num);
             }
         }
     }
@@ -2362,7 +2364,10 @@ EXPORT_SYMBOL pid_t XLIO_SYMBOL(fork)(void)
 
 #if defined(DEFINED_NGINX)
         if (g_p_app && g_p_app->type == APP_NGINX) {
-            g_p_app->workers.publish_thread_worker(gettid(), worker_index);
+            /* g_p_app is the copy of the parent's object: reset_globals() keeps it */
+            if (worker_id >= 0) {
+                g_p_app->workers.publish_thread_worker(gettid(), worker_id);
+            }
             /* Child process needs information about
              * listen sockinfo objects, so pass this using parent`s g_p_fd_collection.
              * It is possible as far as parent`s g_p_fd_collection is not deleted
@@ -2384,12 +2389,20 @@ EXPORT_SYMBOL pid_t XLIO_SYMBOL(fork)(void)
     } else if (pid > 0) {
         srdr_logdbg_exit("Parent Process: returned with %d", pid);
 #if defined(DEFINED_NGINX)
-        if (g_p_app && g_p_app->type == APP_NGINX) {
-            g_p_app->workers.publish_thread_worker(pid, worker_index);
+        if (is_nginx_master && worker_id >= 0) {
+            srdr_logdbg("worker id %d is assigned to pid %d", worker_id, pid);
+            g_p_app->workers.bind_worker_pid(worker_id, pid);
         }
 #endif
     } else {
         srdr_logdbg_exit("failed (errno=%d %m)", errno);
+#if defined(DEFINED_NGINX)
+        if (is_nginx_master && worker_id >= 0) {
+            int fork_errno = errno;
+            g_p_app->workers.cancel_worker_id(worker_id);
+            errno = fork_errno;
+        }
+#endif
     }
 
     return pid;
@@ -2537,17 +2550,19 @@ EXPORT_SYMBOL pid_t XLIO_SYMBOL(waitpid)(pid_t pid, int *wstatus, int options)
 {
     PROFILE_FUNC
 
-    pid_t child_pid = SYSCALL(waitpid, pid, wstatus, options);
-    /* This segment is used as part of NGINX worker termination recovery mechanism. The mechanism
-     * marks the worker PID slot as vacant with -1 later to reuse it in the fork system call.The
-     * implicit assumptions here are that:
-     *     * NGINX monitors the worker process termination with waitpid system call.
-     *     * NGINX internally updates that it currently has less than the worker number it needs.
-     *     * NGINX at some future point forks a new worker process(es) to replenish the worker
-     * process tally.
-     */
-    if (g_p_app && g_p_app->type == APP_NGINX && child_pid > 0 && !WIFCONTINUED(*wstatus)) {
-        g_p_app->workers.recycle_worker(gettid(), getpid());
+    /* wstatus can be NULL, but the worker id recovery needs the status */
+    int status = 0;
+    pid_t child_pid = SYSCALL(waitpid, pid, &status, options);
+    if (child_pid > 0 && wstatus) {
+        *wstatus = status;
+    }
+    /* NGINX worker recovery: the master reaps a terminated worker here and
+     * forks its replacement later. Free the id of the terminated child, so
+     * that the replacement gets it with the same steering rules. */
+    if (g_p_app && g_p_app->type == APP_NGINX && child_pid > 0 &&
+        (WIFEXITED(status) || WIFSIGNALED(status))) {
+        /* No logging: NGINX calls waitpid() from its SIGCHLD handler */
+        g_p_app->workers.release_worker_pid(child_pid);
     }
 
     return child_pid;

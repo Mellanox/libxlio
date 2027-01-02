@@ -16,7 +16,7 @@
 #include <climits>
 #include <unordered_map>
 #include <mutex>
-#include <set>
+#include <vector>
 
 #if defined(DEFINED_NGINX)
 // uint32_t stands for sa_family on the 16 MSB bits, and port number on 16 LSB.
@@ -143,26 +143,60 @@ public:
         map_thread_id.erase(tid);
     }
 
-    /* Pop a recycled worker id into id; false when none is available */
-    bool pop_unused_worker_id(int &id)
+    /* NGINX master, before fork(): reserve the lowest free worker id for the
+     * child, or return -1 when all workers_num ids are in use. A reserved id
+     * is never handed out again until release_worker_pid() or
+     * cancel_worker_id() frees it. */
+    int reserve_worker_id(int workers_num)
     {
         std::lock_guard<decltype(m_lock)> lock(m_lock);
-        if (unused_worker_id.empty()) {
-            return false;
+        if (m_worker_pids.empty() && workers_num > 0) {
+            m_worker_pids.assign(workers_num, WORKER_ID_FREE);
         }
-        auto iter = unused_worker_id.begin();
-        id = *iter;
-        unused_worker_id.erase(iter);
-        return true;
+        for (size_t id = 0; id < m_worker_pids.size(); id++) {
+            if (m_worker_pids[id] == WORKER_ID_FREE) {
+                m_worker_pids[id] = WORKER_ID_RESERVED;
+                return static_cast<int>(id);
+            }
+        }
+        return -1;
     }
 
-    /* Return lookup_tid's worker id to the unused pool and drop erase_pid */
-    void recycle_worker(pid_t lookup_tid, pid_t erase_pid)
+    /* fork() succeeded: the child pid owns the reserved id */
+    void bind_worker_pid(int id, pid_t pid)
     {
         std::lock_guard<decltype(m_lock)> lock(m_lock);
-        auto iter = map_thread_id.find(lookup_tid);
-        unused_worker_id.insert(iter != map_thread_id.end() ? iter->second : -1);
-        map_thread_id.erase(erase_pid);
+        if (id >= 0 && static_cast<size_t>(id) < m_worker_pids.size()) {
+            m_worker_pids[id] = pid;
+        }
+    }
+
+    /* fork() failed: free the reserved id */
+    void cancel_worker_id(int id)
+    {
+        std::lock_guard<decltype(m_lock)> lock(m_lock);
+        if (id >= 0 && static_cast<size_t>(id) < m_worker_pids.size() &&
+            m_worker_pids[id] == WORKER_ID_RESERVED) {
+            m_worker_pids[id] = WORKER_ID_FREE;
+        }
+    }
+
+    /* waitpid() reaped pid: free its worker id. Returns the id, or -1 for a
+     * pid that owns no id. No memory allocation: NGINX calls waitpid() from
+     * its SIGCHLD handler. */
+    int release_worker_pid(pid_t pid)
+    {
+        if (pid <= 0) {
+            return -1;
+        }
+        std::lock_guard<decltype(m_lock)> lock(m_lock);
+        for (size_t id = 0; id < m_worker_pids.size(); id++) {
+            if (m_worker_pids[id] == pid) {
+                m_worker_pids[id] = WORKER_ID_FREE;
+                return static_cast<int>(id);
+            }
+        }
+        return -1;
     }
 
 private:
@@ -173,8 +207,9 @@ private:
     std::unordered_map<pid_t, int> map_thread_id;
     /* Store duplicated fd with related original fd */
     std::unordered_map<int, int> map_dup_fd;
-    /* Collection of unused unique identifiers limited by workers_num */
-    std::set<int> unused_worker_id;
+    /* NGINX master: owner of each worker id (index), a child pid or a marker */
+    enum : pid_t { WORKER_ID_FREE = 0, WORKER_ID_RESERVED = -1 };
+    std::vector<pid_t> m_worker_pids;
     /* Next worker id to hand to a thread that has none yet */
     int m_total_worker_id = 0;
 };
