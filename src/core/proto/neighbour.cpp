@@ -1147,8 +1147,11 @@ int neigh_entry::priv_enter_init_resolution()
     sock_addr dst_sa(get_family(), dst_raw, 0);
     sock_addr src_sa(get_family(), &m_src_addr, 0);
 
-    /* we had issues passing unicast src addr, let it find the correct one itself */
-    sockaddr *src_p_sa = get_dst_addr().is_mc() ? src_sa.get_p_sa() : nullptr;
+    // Use the selected IPv4 source address so resolution uses the intended interface.
+    sockaddr *src_p_sa = (get_dst_addr().is_mc() ||
+                          (get_family() == AF_INET && !m_src_addr.is_anyaddr() && !m_is_loopback))
+        ? src_sa.get_p_sa()
+        : nullptr;
 
     int timeout_ms = RESOLVE_TIMEOUT_MS;
     if (get_family() == AF_INET6 &&
