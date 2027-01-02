@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: GPL-2.0-only or BSD-2-Clause
+# See file LICENSE for terms.
+
+# Requires the #5267303 delayed-ACK fix, included in the current vNext base.
+disabled: false
+verify:
+  - name: "Check that LRO indeed aggregated the two payload packets"
+    file: monitor_stats.log
+    substring: "Rx data packets: 2920 / 1 / 1 / 0 [bytes/packets/frags/chained]"
