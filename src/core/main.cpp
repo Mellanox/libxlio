@@ -33,6 +33,7 @@
 #include "util/xlio_stats.h"
 #include "util/hugepage_mgr.h"
 #include "util/utils.h"
+#include "util/xlio_signal.h"
 #include "event/event_handler_manager.h"
 #include "event/poll_group.h"
 #include "event/vlogger_timer_handler.h"

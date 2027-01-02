@@ -133,6 +133,7 @@ gtest_SOURCES = \
 	\
 	core/sigaction.cc \
 	core/iomux_wakeup.cc \
+	core/sigmask.cc \
 	core/xlio_base.cc \
 	core/xlio_sockopt.cc \
 	core/blocking_wait_test.cc \
